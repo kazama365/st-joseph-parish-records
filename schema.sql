@@ -1,0 +1,11 @@
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,name TEXT NOT NULL,email TEXT NOT NULL UNIQUE,password TEXT NOT NULL,role TEXT CHECK(role IN ('Administrator','Parish Staff')),active INTEGER DEFAULT 1,verification TEXT DEFAULT 'Awaiting demo check',must_reset INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS parishioners(id INTEGER PRIMARY KEY,name TEXT NOT NULL,birth TEXT NOT NULL,address TEXT,contact TEXT,UNIQUE(name,birth));
+CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY,person INTEGER NOT NULL REFERENCES parishioners(id),type TEXT NOT NULL CHECK(type IN ('Baptism','Confirmation','Marriage','Death')),date TEXT NOT NULL,book TEXT,page TEXT,entry TEXT,minister TEXT,detail TEXT,UNIQUE(person,type,date));
+CREATE UNIQUE INDEX IF NOT EXISTS register_reference ON records(type,book,page,entry) WHERE book<>'' AND page<>'' AND entry<>'';
+CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY,ref TEXT NOT NULL UNIQUE,requester TEXT NOT NULL,subject TEXT NOT NULL,type TEXT NOT NULL,status TEXT DEFAULT 'Pending' CHECK(status IN ('Pending','Processing','Ready','Released')),received TEXT NOT NULL,record INTEGER REFERENCES records(id),notes TEXT,released TEXT);
+CREATE TABLE IF NOT EXISTS certificates(id INTEGER PRIMARY KEY,request INTEGER NOT NULL UNIQUE REFERENCES requests(id),number TEXT NOT NULL UNIQUE,issued TEXT NOT NULL,actor INTEGER NOT NULL REFERENCES users(id),snapshot TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL,entity INTEGER);
+CREATE INDEX IF NOT EXISTS records_find ON records(type,date,person);
+CREATE INDEX IF NOT EXISTS requests_find ON requests(status,received);

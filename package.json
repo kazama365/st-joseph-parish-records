@@ -1,0 +1,1 @@
+{"name":"parish-records","private":true,"type":"module","engines":{"node":">=24 <25"},"scripts":{"start":"node server.mjs","test":"node --test workflow.test.mjs"},"dependencies":{"pg":"^8.16.3"}}
