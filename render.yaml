@@ -1,12 +1,11 @@
 services:
   - type: web
     name: st-joseph-parish-records
-    runtime: node
+    runtime: docker
+    dockerfilePath: ./Dockerfile
     plan: free
     region: singapore
-    buildCommand: npm install --omit=dev
-    startCommand: npm start
-    healthCheckPath: /api/config
+    healthCheckPath: /healthz
     envVars:
       - key: DATABASE_URL
         fromDatabase:

@@ -1,0 +1,10 @@
+<input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
+<input type="hidden" name="page" value="@State.Spec.Name" />
+<input type="hidden" name="id" value="@(Id ?? State.Spec.Id)" />
+<input type="hidden" name="edit" value="@(State.Spec.Edit ? "1" : "")" />
+@if (Operation is not null) { <input type="hidden" name="op" value="@Operation" /> }
+@code {
+    [Parameter, EditorRequired] public ParishView State {get;set;} = default!;
+    [Parameter] public string? Operation {get;set;}
+    [Parameter] public long? Id {get;set;}
+}

@@ -1,0 +1,202 @@
+using System.Globalization;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Http.HttpResults;
+using ParishFrontend;
+
+var builder = WebApplication.CreateBuilder(args);
+var hosted = Environment.GetEnvironmentVariable("RENDER_EXTERNAL_URL") is not null;
+var port = Environment.GetEnvironmentVariable("PORT") ?? "4310";
+builder.WebHost.UseUrls($"http://{(hosted ? "0.0.0.0" : "127.0.0.1")}:{port}");
+builder.Services.AddRazorComponents();
+builder.Services.AddDataProtection().UseEphemeralDataProtectionProvider();
+builder.Services.AddAntiforgery(options => {
+    options.Cookie.Name = "parish_form";
+    options.Cookie.SecurePolicy = hosted ? CookieSecurePolicy.Always : CookieSecurePolicy.SameAsRequest;
+    options.Cookie.SameSite = SameSiteMode.Strict;
+});
+builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = 2 * 1024 * 1024 + 4096);
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 2 * 1024 * 1024 + 8192);
+builder.Services.AddHttpClient<ParishApi>(client => {
+    client.BaseAddress = new Uri(Environment.GetEnvironmentVariable("PARISH_API_URL") ?? "http://127.0.0.1:4311");
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+var app = builder.Build();
+app.Use(async (context, next) => {
+    if(hosted) context.Request.Scheme = "https";
+    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers.XContentTypeOptions = "nosniff";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    context.Response.Headers.ContentSecurityPolicy = "default-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+    await next();
+});
+app.UseAntiforgery();
+app.MapGet("/styles.css", () => Results.File(Path.Combine(AppContext.BaseDirectory,"styles.css"),"text/css"));
+app.MapGet("/healthz", async (HttpContext ctx, ParishApi api) => {
+    try { using var reply = await api.Send(ctx,"/health"); return reply.IsSuccessStatusCode ? Results.Ok() : Results.StatusCode(503); }
+    catch (HttpRequestException) { return Results.StatusCode(503); }
+});
+app.MapGet("/", async Task<IResult> (HttpContext ctx, ParishApi api, IAntiforgery forms) =>
+    await Page(ctx,api,forms,hosted,ViewSpec.FromQuery(ctx.Request.Query)));
+app.MapGet("/documents/{kind}/{id:long}/{file:long?}", async Task<IResult> (HttpContext ctx, ParishApi api,string kind,long id,long? file) => {
+    string? path = kind switch { "certificate" when file is null => $"/requests/{id}/pdf", "record" when file>0 => $"/records/{id}/files/{file}", _ => null };
+    if (path is null) return Results.NotFound();
+    using var reply = await api.Send(ctx,path);
+    if (!reply.IsSuccessStatusCode) return Results.Text(await ParishApi.Error(reply),"text/plain",statusCode:(int)reply.StatusCode);
+    if (reply.Content.Headers.ContentDisposition is { } disposition) ctx.Response.Headers.ContentDisposition = disposition.ToString();
+    return Results.Bytes(await reply.Content.ReadAsByteArrayAsync(),reply.Content.Headers.ContentType?.MediaType);
+});
+app.MapPost("/action", async Task<IResult> (HttpContext ctx, ParishApi api, IAntiforgery forms) => {
+    try { await forms.ValidateRequestAsync(ctx); }
+    catch (AntiforgeryValidationException) { return Results.BadRequest("The page expired. Refresh it and try again."); }
+    IFormCollection form;
+    try { form = await ctx.Request.ReadFormAsync(); }
+    catch (InvalidDataException) { return Results.BadRequest("Choose a file up to 2 MB."); }
+    string Get(string key) => form[key].ToString();
+    long.TryParse(Get("id"),out var id);
+    var action = Get("op");
+    if(action.Length==0 && Get("page")=="requests" && Get("status").Length>0) action="request-advance";
+    var spec = ViewSpec.FromForm(form);
+    var details = form.Where(pair=>!pair.Key.StartsWith("__",StringComparison.Ordinal))
+        .ToDictionary(pair=>pair.Key,pair=>(object?)pair.Value.ToString());
+    foreach(var name in new[]{"similar","identityChecked","recordChecked","releaseConfirmed"}) details[name] = Get(name) == "true";
+    (string path,string method,ViewSpec destination) = action switch {
+        "login" or "demo-staff" or "demo-admin" => ("/login","POST",new ViewSpec("dashboard")),
+        "logout" => ("/logout","POST",new ViewSpec("dashboard")),
+        "password" => ("/password","POST",new ViewSpec("dashboard")),
+        "person-new" => ("/parishioners","POST",new ViewSpec("parishioners")),
+        "person-edit" => ($"/parishioners/{id}","PUT",new ViewSpec("parishioners",id)),
+        "person-delete" => ($"/parishioners/{id}","DELETE",new ViewSpec("parishioners")),
+        "record-new" => ("/records","POST",new ViewSpec("records")),
+        "record-edit" => ($"/records/{id}","PUT",new ViewSpec("records",id)),
+        "record-delete" => ($"/records/{id}","DELETE",new ViewSpec("records")),
+        "upload" => ($"/records/{id}/files","POST",new ViewSpec("records",id)),
+        "request-new" => ("/requests","POST",new ViewSpec("requests")),
+        "request-save" or "request-advance" => ($"/requests/{id}","PUT",new ViewSpec("requests",id)),
+        "verify" => ($"/requests/{id}/verify","POST",new ViewSpec("requests",id)),
+        "staff-new" => ("/users","POST",new ViewSpec("users")),
+        "staff-manage" => ($"/users/{id}","PUT",new ViewSpec("users",id)),
+        "snapshot" => ("/backups","POST",new ViewSpec("backups")),
+        "restore" => ("/backups/restore","POST",new ViewSpec("backups")),
+        "appointment-slot" => ("/appointments","POST",new ViewSpec("appointments")),
+        "appointment-book" => ($"/appointments/{id}/book","POST",new ViewSpec("appointments")),
+        "appointment-cancel" => ($"/appointments/{id}/cancel","POST",new ViewSpec("appointments")),
+        _ => ("","",new ViewSpec("dashboard"))
+    };
+    if(path.Length==0) return Results.BadRequest("Choose a valid action.");
+    if(action is "demo-staff" or "demo-admin"){
+        if(hosted) return Results.NotFound();
+        details["email"]=action=="demo-staff"?"staff@parish.test":"admin@parish.test";
+        details["password"]=Environment.GetEnvironmentVariable("PARISH_DEMO_PASSWORD")??"ParishDemo!26";
+    }
+    if(action is "record-new" or "record-edit") details["page"]=Get("pageNumber");
+    if(action=="upload"){
+        var file=form.Files.GetFile("document");
+        if(file is null || file.Length<=0 || file.Length>2*1024*1024)
+            return await Page(ctx,api,forms,hosted,spec,"Choose a PDF, JPEG, or PNG up to 2 MB.",form);
+        using var data=new MemoryStream();
+        await file.CopyToAsync(data,ctx.RequestAborted);
+        details["name"]=file.FileName;
+        details["content"]=Convert.ToBase64String(data.ToArray());
+    }
+    try{
+        using var reply=await api.Send(ctx,path,method,details);
+        if(!reply.IsSuccessStatusCode) return await Page(ctx,api,forms,hosted,spec,await ParishApi.Error(reply),form);
+        if(reply.Headers.TryGetValues("X-Parish-Session",out var tokens)){
+            var token=tokens.SingleOrDefault()??"";
+            var options=new CookieOptions{HttpOnly=true,Secure=hosted||ctx.Request.IsHttps,SameSite=SameSiteMode.Strict,Path="/",IsEssential=true};
+            if(token.Length==0) ctx.Response.Cookies.Delete("parish_session",options);
+            else ctx.Response.Cookies.Append("parish_session",token,options);
+        }
+        if(action is "person-new" or "record-new" or "request-new" or "staff-new"){
+            using var result=JsonDocument.Parse(await reply.Content.ReadAsStreamAsync());
+            destination=destination with {Id=result.RootElement.Int("id")};
+        }
+        return Results.Redirect(destination.Url());
+    }catch(HttpRequestException){return await Page(ctx,api,forms,hosted,spec,"The parish service could not be reached.",form);}
+});
+app.Run();
+
+static async Task<IResult> Page(HttpContext ctx,ParishApi api,IAntiforgery forms,bool hosted,ViewSpec spec,string? error=null,IFormCollection? values=null){
+    var state=new ParishView(spec,forms.GetAndStoreTokens(ctx).RequestToken??"",hosted,values,ctx.Request.Query){Error=error};
+    try{
+        state.User=await api.Get(ctx,"/me");
+        if(state.User.ValueKind==JsonValueKind.Object && state.User.Int("mustReset")==0){
+            if(spec.Name is "dashboard" or "reports" or "audit" or "backups" or "appointments") state.Data=await api.Get(ctx,"/"+spec.Name+ctx.Request.QueryStringForApi());
+            else if(spec.Name is "parishioners" or "records" or "requests" or "users"){
+                if(spec.Id>0 && spec.Name!="users") state.Detail=await api.Get(ctx,$"/{spec.Name}/{spec.Id}");
+                else state.Data=await api.Get(ctx,"/"+spec.Name+ctx.Request.QueryStringForApi());
+                if(spec.Name=="records" && spec.Edit) state.Options=await api.Get(ctx,"/parishioners");
+                if(spec.Name=="requests" && spec.Id>0 && state.Detail.Child("request").S("number").Length==0){
+                    string kind=state.Detail.Child("request").S("type");
+                    if(kind.Length>0) state.Options=await api.Get(ctx,"/records?type="+Uri.EscapeDataString(kind)+"&q="+Uri.EscapeDataString(ctx.Request.Query["source"].ToString()));
+                }
+            }
+        }
+    }catch(ParishApiException e){state.Error??=e.Message;}
+    catch(HttpRequestException){state.Error??="The parish service could not be reached.";}
+    return new RazorComponentResult<ParishPage>(new {State=state});
+}
+
+namespace ParishFrontend {
+    public sealed class ParishApi(HttpClient client){
+        public async Task<HttpResponseMessage> Send(HttpContext ctx,string path,string method="GET",object? body=null){
+            using var request=new HttpRequestMessage(new HttpMethod(method),"/api"+path);
+            if(ctx.Request.Cookies.TryGetValue("parish_session",out var token)&&token.Length==64)
+                request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);
+            if(body is not null) request.Content=JsonContent.Create(body);
+            return await client.SendAsync(request,ctx.RequestAborted);
+        }
+        public async Task<JsonElement> Get(HttpContext ctx,string path){
+            using var reply=await Send(ctx,path);
+            if(!reply.IsSuccessStatusCode) throw new ParishApiException(await Error(reply));
+            using var doc=JsonDocument.Parse(await reply.Content.ReadAsStreamAsync());
+            return doc.RootElement.Clone();
+        }
+        public static async Task<string> Error(HttpResponseMessage response){
+            try{using var doc=JsonDocument.Parse(await response.Content.ReadAsStreamAsync());return doc.RootElement.S("error");}
+            catch(JsonException){return "The parish office could not complete this action.";}
+        }
+    }
+    public sealed class ParishApiException(string message):Exception(message);
+    public record ViewSpec(string Name,long Id=0,bool Edit=false){
+        static readonly string[] Valid=["dashboard","parishioners","records","requests","appointments","reports","users","audit","backups"];
+        public static ViewSpec FromQuery(IQueryCollection query)=> Parse(query["p"],query["id"],query["edit"]);
+        public static ViewSpec FromForm(IFormCollection form)=> Parse(form["page"],form["id"],form["edit"]);
+        static ViewSpec Parse(string? name,string? id,string? edit)=>new(Valid.Contains(name)?name!:"dashboard",long.TryParse(id,out var value)&&value>0?value:0,edit=="1");
+        public string Url()=>"/?p="+Name+(Id>0?"&id="+Id:"")+(Edit?"&edit=1":"");
+    }
+    public sealed class ParishView(ViewSpec spec,string csrf,bool hosted,IFormCollection? values,IQueryCollection query){
+        public ViewSpec Spec=>spec;
+        public string Csrf=>csrf;
+        public bool Hosted=>hosted;
+        public JsonElement User,Data,Detail,Options;
+        public string? Error;
+        public string Q(string key)=>query[key].ToString();
+        public bool IsAdmin=>User.S("role")=="Administrator";
+        public string V(string key,string fallback="")=>values is not null && values.TryGetValue(key,out var value)?value.ToString():fallback;
+    }
+    public static class ViewHelpers {
+        public static JsonElement Child(this JsonElement element,string key)=>element.ValueKind==JsonValueKind.Object && element.TryGetProperty(key,out var value)?value:default;
+        public static string S(this JsonElement element,string key){
+            var next=element.Child(key);
+            return next.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined?"":next.ToString();
+        }
+        public static long Int(this JsonElement element,string key)=>long.TryParse(element.S(key),out var result)?result:0;
+        public static IEnumerable<JsonElement> Items(this JsonElement element)=>element.ValueKind==JsonValueKind.Array?element.EnumerateArray().ToArray():[];
+        public static string Date(string value)=>DateOnly.TryParseExact(value,"yyyy-MM-dd",out var date)?date.ToString("MMM d, yyyy",CultureInfo.InvariantCulture):value;
+        public static string When(string value){
+            if(!DateTimeOffset.TryParse(value,out var moment))return value;
+            return moment.ToOffset(TimeSpan.FromHours(8)).ToString("MMM d, yyyy h:mm tt",CultureInfo.InvariantCulture);
+        }
+        public static string Slot(string value)=>DateTime.TryParseExact(value,"yyyy-MM-dd'T'HH:mm",CultureInfo.InvariantCulture,DateTimeStyles.None,out var time)
+            ?time.ToString("MMM d, yyyy h:mm tt",CultureInfo.InvariantCulture):value;
+        public static string QueryStringForApi(this HttpRequest request){
+            string[] names=["q","type","status","from","to","days"];
+            return QueryString.Create(names.Where(request.Query.ContainsKey).Select(name=>new KeyValuePair<string,string?>(name,request.Query[name]))).ToString();
+        }
+    }
+}

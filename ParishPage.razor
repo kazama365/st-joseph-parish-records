@@ -1,0 +1,392 @@
+@using static ParishFrontend.ViewHelpers
+@{
+    var page = State.Spec.Name;
+    var id = State.Spec.Id;
+    var edit = State.Spec.Edit;
+    var parishioner = State.Detail.Child("person");
+    var record = State.Detail.Child("record");
+    var request = State.Detail.Child("request");
+    var verification = State.Detail.Child("verification");
+    var isVerified = verification.ValueKind == JsonValueKind.Object;
+    var isIssued = request.S("number") != "";
+    var requestStatus = request.S("status");
+    var selectedAccount = State.Data.Items().FirstOrDefault(r => r.Int("id")==id);
+    var requestRows = page == "dashboard" ? State.Data.Child("requests").Items() : State.Data.Items();
+}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>@Title</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+@if (State.User.ValueKind != JsonValueKind.Object || State.User.Int("mustReset") == 1) {
+    var reset = State.User.Int("mustReset")==1;
+    <main class="auth">
+      <section class="auth-identity"><span class="mark" aria-hidden="true">✝</span><p>Parish Office · Alaminos City, Pangasinan</p><h1>@Title</h1></section>
+      <section class="auth-panel"><article class="stack">
+        <h2>@(reset ? "Choose a new password" : "Staff sign-in")</h2>
+        <p class="muted">@(reset ? "Change the temporary password before you continue." : "Use your assigned parish office account.")</p>
+        @if (State.Error is not null) { <p class="error" role="alert">@State.Error</p> }
+        <form method="post" action="/action" class="stack">
+          <FormFields State="State" Operation="@(reset ? "password" : "login")"/>
+          @if (reset) { <label>Current password<input name="current" type="password" autocomplete="current-password" required /></label> }
+          else { <label>Email address<input name="email" type="email" value="@State.V("email")" autocomplete="username" required /></label> }
+          <label>Password<input name="password" type="password" autocomplete="@(reset ? "new-password" : "current-password")" required /></label>
+          <button class="btn">@(reset ? "Save password" : "Sign in")</button>
+        </form>
+        <div class="footer-note stack">
+          @if (reset) {
+            <form method="post" action="/action"><FormFields State="State" Operation="logout"/><button class="btn alt">Sign out</button></form>
+          } else if (!State.Hosted) {
+            <div><strong>Classroom demo</strong><p class="hint">Use fictional records and simulated identity checks.</p></div>
+            <form method="post" action="/action" class="row"><FormFields State="State"/>
+              <button class="btn alt" name="op" value="demo-staff">Use staff demo</button>
+              <button class="btn alt" name="op" value="demo-admin">Use administrator demo</button>
+            </form>
+          } else { <p class="hint">Classroom demo. Use fictional information only.</p> }
+        </div>
+      </article></section>
+    </main>
+} else {
+    <div class="frame">
+      <aside class="sidebar" id="sidebar">
+        <div class="brand"><span class="mark" aria-hidden="true">✝</span><div><strong>St. Joseph Cathedral Parish</strong><small>Alaminos City, Pangasinan</small></div></div>
+        <nav aria-label="Parish office">
+          @foreach(var tab in Pages.Where(tab=>!tab.Admin||State.IsAdmin)){
+            <a class="nav-item @(tab.Key==page?"active":"")" href="@Url(tab.Key)" aria-current="@(tab.Key==page?"page":null)"><span class="nav-icon" aria-hidden="true">@tab.Icon</span>@tab.Name</a>
+          }
+        </nav>
+        <footer><strong>@State.User.S("name")</strong><form method="post" action="/action"><FormFields State="State" Operation="logout"/><button class="text-btn">Sign out</button></form></footer>
+      </aside>
+      <div class="workspace">
+        <header class="topbar"><div class="row">
+          <details class="mobile mobile-menu"><summary class="btn alt">Menu</summary><nav aria-label="Mobile parish office">
+            @foreach(var tab in Pages.Where(tab=>!tab.Admin||State.IsAdmin)){<a href="@Url(tab.Key)">@tab.Name</a>}
+            <form method="post" action="/action"><FormFields State="State" Operation="logout"/><button class="text-btn">Sign out</button></form>
+          </nav></details>
+          <strong>St. Joseph Cathedral Parish</strong>
+        </div><span class="role">@State.User.S("role")</span></header>
+        <main class="content">
+          @if (State.Error is not null) { <p role="alert" class="card error banner-error">@State.Error</p> }
+          @switch(page) {
+            case "dashboard":
+              <section class="hero">
+                <div><h1>Parish Office</h1><p class="muted">Find parish records and process certificate requests.</p></div>
+                <div class="row between">
+                  <form class="searchrow" method="get" action="/">
+                    <input type="hidden" name="p" value="records" />
+                    <input type="search" name="q" aria-label="Find a record" placeholder="Find a record by name or reference" required />
+                    <button class="btn">Find a record</button>
+                  </form>
+                  <a class="btn" href="@Url("requests",edit:true)">New certificate request</a>
+                </div>
+              </section>
+              <section class="metrics" aria-label="Office summary">
+                @foreach(var metric in Metrics){<a class="metric" href="@metric.Link"><span>@metric.Label</span><strong>@State.Data.S(metric.Key)</strong></a>}
+              </section>
+              <div class="grid">
+                <section class="card"><div class="row between"><h2>Requests to process</h2><a class="btn alt" href="@Url("requests")">All requests</a></div>
+                  @RequestRows(requestRows)
+                </section>
+                <aside class="card stack"><h2>Notifications</h2><p>@State.Data.Int("ready") ready for pickup.</p><p class="notice hint">Classroom demo. Use fictional information only.</p></aside>
+              </div>
+              break;
+            case "parishioners":
+              <header class="page-head"><div class="row between"><h1>Parishioners</h1>@if (id==0 && !edit){<a class="btn" href="@Url(page,edit:true)">Add parishioner</a>}</div><p class="muted">Search and maintain parishioner profiles.</p></header>
+              @if (edit) {
+                <form class="card stack" method="post" action="/action">
+                  <FormFields State="State" Operation="@(id>0?"person-edit":"person-new")"/>
+                  <h2>@(id>0?"Edit parishioner":"Add parishioner")</h2><div class="fields">
+                    <label>Full name<input name="name" value="@Value("name",parishioner)" required /></label>
+                    <label>Birth date<input name="birth" type="date" value="@Value("birth",parishioner)" required /></label>
+                    <label>Address<input name="address" value="@Value("address",parishioner)" /></label>
+                    <label>Contact number<input type="tel" name="contact" value="@Value("contact",parishioner)" /></label>
+                  </div><div class="row"><button class="btn">Save parishioner</button><a class="btn alt" href="@Url(page,id)">Cancel</a></div>
+                </form>
+              } else if (id>0 && parishioner.ValueKind==JsonValueKind.Object) {
+                <section class="card stack"><div class="row between"><h2>@parishioner.S("name")</h2><a class="btn alt" href="@Url(page)">All parishioners</a></div>
+                  <dl><div><dt>Birth date</dt><dd>@Date(parishioner.S("birth"))</dd></div><div><dt>Address</dt><dd>@parishioner.S("address")</dd></div><div><dt>Contact</dt><dd>@parishioner.S("contact")</dd></div></dl>
+                  <div class="row"><a class="btn alt" href="@Url(page,id,true)">Edit profile</a><a class="btn" href="@(Url("records",edit:true)+"&person="+id)">Add linked record</a></div>
+                  <h3>Linked records</h3>
+                  @foreach(var entry in State.Detail.Child("records").Items()){<a href="@Url("records",entry.Int("id"))">@entry.S("type") · @Date(entry.S("date"))</a>}
+                  @if(State.IsAdmin){<details><summary>Delete profile</summary><form method="post" action="/action"><FormFields State="State" Operation="person-delete"/><button class="btn alt danger">Confirm delete profile</button></form></details>}
+                </section>
+              } else if(id==0) {
+                <section class="card">
+                  <form class="filters" method="get"><input name="p" type="hidden" value="@(page)"/><label>Search by name<input name="q" type="search" value="@State.Q("q")"/></label><div class="filter-actions row"><button class="btn">Apply</button><a class="btn alt" href="@Url(page)">Clear</a></div></form>
+                  @if(!State.Data.Items().Any()){<p class="empty">No matching parishioners.</p>}else{
+                  <div class="table-scroll" tabindex="0"><table><thead><tr><th>Name</th><th>Birth date</th><th>Address</th><th>Action</th></tr></thead><tbody>
+                    @foreach(var person in State.Data.Items()){<tr><td>@person.S("name")</td><td>@Date(person.S("birth"))</td><td>@person.S("address")</td><td><a class="btn alt" href="@Url(page,person.Int("id"))">Open profile</a></td></tr>}
+                  </tbody></table></div>}
+                </section>
+              }
+              break;
+            case "records":
+              <header class="page-head"><div class="row between"><h1>Sacramental Records</h1>@if(id==0&&!edit){<a class="btn" href="@Url(page,edit:true)">Add record</a>}</div><p class="muted">Find parish register entries by name, date, type, or reference.</p></header>
+              @if(edit) {
+                <form class="card stack" method="post" action="/action">
+                  <FormFields State="State" Operation="@(id>0?"record-edit":"record-new")"/>
+                  <h2>@(id>0?"Edit sacramental record":"Add sacramental record")</h2><div class="fields">
+                    <label>Parishioner<select name="person" required><option value="">Choose a parishioner</option>
+                      @foreach(var item in State.Options.Items()){<option value="@item.S("id")" selected="@(State.V("person",record.S("person")==""?State.Q("person"):record.S("person"))==item.S("id"))">@item.S("name") · @Date(item.S("birth"))</option>}
+                    </select></label>
+                    <label>Record type<select name="type">@foreach(var item in Types){<option selected="@(Value("type",record)==item)">@item</option>}</select></label>
+                    <label>Record date<input name="date" type="date" value="@Value("date",record)" required /></label>
+                    <label>Minister<input name="minister" value="@Value("minister",record)" /></label>
+                    <label>Register book<input name="book" value="@Value("book",record)" /></label>
+                    <label>Register page<input name="pageNumber" value="@State.V("pageNumber",record.S("page"))" /></label>
+                    <label>Register entry<input name="entry" value="@Value("entry",record)" /></label>
+                    <label class="full">Record details<textarea name="detail" rows="3">@Value("detail",record)</textarea></label>
+                    <label class="row full"><input class="check" name="similar" type="checkbox" value="true" checked="@(State.V("similar")=="true")" /> I checked any similar record and confirmed this entry is distinct.</label>
+                  </div><div class="row"><button class="btn">Save record</button><a class="btn alt" href="@Url(page,id)">Cancel</a></div>
+                </form>
+              }else if(id>0 && record.ValueKind==JsonValueKind.Object){
+                <section class="card stack"><div class="row between"><h2>@record.S("type") record</h2><a class="btn alt" href="@Url(page)">All records</a></div>
+                  <dl><div><dt>Name</dt><dd>@record.S("name")</dd></div><div><dt>Date</dt><dd>@Date(record.S("date"))</dd></div><div><dt>Minister</dt><dd>@record.S("minister")</dd></div><div><dt>Book / page / entry</dt><dd>@Reference(record)</dd></div><div><dt>Details</dt><dd>@record.S("detail")</dd></div></dl>
+                  <div class="row"><a class="btn alt" href="@Url(page,id,true)">Edit record</a></div>
+                  <h3>Private documents</h3>
+                  <p class="hint">Attach a fictional PDF, JPEG, or PNG up to 2 MB. Issued certificates appear here automatically.</p>
+                  <form method="post" action="/action" enctype="multipart/form-data" class="row">
+                    <FormFields State="State" Operation="upload"/><label>Choose a file<input name="document" type="file" accept=".pdf,.jpg,.jpeg,.png" required /></label><button class="btn alt">Upload document</button>
+                  </form>
+                  @if(!State.Detail.Child("files").Items().Any()&&!State.Detail.Child("olderCertificates").Items().Any()){<p class="hint">No documents attached to this record.</p>}
+                  <ul class="document-list">
+                    @foreach(var file in State.Detail.Child("files").Items()){
+                      <li><span><strong>@file.S("name")</strong><small>@(file.Int("request")>0?"Issued certificate":"Uploaded document") · @When(file.S("created_at"))</small></span><a class="btn alt" href="@($"/documents/record/{id}/{file.Int("id")}")">Download</a></li>
+                    }
+                    @foreach(var file in State.Detail.Child("olderCertificates").Items()){
+                      <li><span><strong>@(file.S("number")+".pdf")</strong><small>Previously issued certificate · @When(file.S("issued"))</small></span><a class="btn alt" target="_blank" rel="noopener" href="@($"/documents/certificate/{file.Int("request")}")">Open PDF</a></li>
+                    }
+                  </ul>
+                  <h3>Edit history</h3>@History(State.Detail.Child("history"))
+                  @if(State.IsAdmin){<details><summary>Delete record</summary><form method="post" action="/action"><FormFields State="State" Operation="record-delete"/><button class="btn alt danger">Confirm delete record</button></form></details>}
+                </section>
+              }else if(id==0){
+                <section class="card">@Filter(page,true,false,true)
+                  @if(!State.Data.Items().Any()){<p class="empty">No matching records.</p>}else{
+                    <div class="table-scroll" tabindex="0"><table><thead><tr><th>Name</th><th>Type</th><th>Record date</th><th>Book / page / entry</th><th>Action</th></tr></thead><tbody>
+                    @foreach(var row in State.Data.Items()){<tr><td>@row.S("name")</td><td>@row.S("type")</td><td>@Date(row.S("date"))</td><td>@Reference(row)</td><td><a class="btn alt" href="@Url(page,row.Int("id"))">Open record</a></td></tr>}
+                    </tbody></table></div>
+                  }
+                </section>
+              }
+              break;
+            case "requests":
+              <header class="page-head"><div class="row between"><h1>Certificate Requests</h1>@if(id==0&&!edit){<a class="btn" href="@Url(page,edit:true)">New certificate request</a>}</div><p class="muted">Process requests from intake to release.</p></header>
+              @if(edit && id==0){
+                <form class="card stack" method="post" action="/action">
+                  <FormFields State="State" Operation="request-new"/><h2>New certificate request</h2><ConfidentialNotice/>
+                  <div class="fields"><label>Requester name<input name="requester" value="@State.V("requester")" required /></label>
+                    <label>Name on parish record<input name="subject" value="@State.V("subject")" required /></label>
+                    <label>Certificate type<select name="type">@foreach(var item in Types){<option selected="@(State.V("type")==item)">@item</option>}</select></label>
+                    <label class="full">Office notes<textarea name="notes" rows="3">@State.V("notes")</textarea></label></div>
+                  <div class="row"><button class="btn">Save request</button><a class="btn alt" href="@Url(page)">Cancel</a></div>
+                </form>
+              }else if(id>0 && request.ValueKind==JsonValueKind.Object){
+                <section class="card stack">
+                  <div class="row between"><h2>@request.S("ref")</h2><a class="btn alt" href="@Url(page)">All requests</a></div>
+                  <ConfidentialNotice/>
+                  <div class="row"><span class="badge @requestStatus">@requestStatus</span>
+                    @if(isIssued||isVerified){<a class="btn alt" target="_blank" rel="noopener" href="@($"/documents/certificate/{id}")">@(isIssued?"Open issued PDF":"Preview sample PDF")</a>}
+                  </div>
+                  <dl>
+                    <div><dt>Requester</dt><dd>@request.S("requester")</dd></div><div><dt>Name on record</dt><dd>@request.S("subject")</dd></div>
+                    <div><dt>Certificate type</dt><dd>@request.S("type")</dd></div><div><dt>Received</dt><dd>@Date(request.S("received"))</dd></div>
+                    <div><dt>Linked record</dt><dd>@(record.ValueKind==JsonValueKind.Object?record.S("name")+" · "+Date(record.S("date")):"Awaiting verification")</dd></div>
+                    <div><dt>Certificate number</dt><dd>@(isIssued?request.S("number"):"—")</dd></div>
+                  </dl>
+                  @if(!isIssued){
+                  <form method="get" class="filters"><input type="hidden" name="p" value="requests"/><input type="hidden" name="id" value="@id"/>
+                    <label>Find matching records<input name="source" type="search" value="@State.Q("source")"/></label><div class="filter-actions"><button class="btn alt">Find source</button></div>
+                  </form>}
+                  <form method="post" action="/action" class="stack">
+                    <FormFields State="State"/>
+                    @if(isIssued){<input type="hidden" name="record" value="@request.S("record")" />}
+                    else{
+                      var selected = Value("record",request);
+                      <label>Source record<select name="record"><option value="">Choose a record</option>
+                        @if(record.ValueKind==JsonValueKind.Object && !State.Options.Items().Any(x=>x.Int("id")==record.Int("id"))){
+                          <option value="@record.S("id")" selected="@(selected==record.S("id"))">@record.S("name") · @Date(record.S("date"))</option>
+                        }
+                        @foreach(var row in State.Options.Items()){<option value="@row.S("id")" selected="@(selected==row.S("id"))">@row.S("name") · @Date(row.S("date")) · #@row.S("id")</option>}
+                      </select></label>
+                    }
+                    <label>Office notes<textarea name="notes" rows="3">@Value("notes",request)</textarea></label>
+                    @if(requestStatus=="Ready"){<label class="row"><input class="check" name="releaseConfirmed" type="checkbox" value="true" /> I confirmed the recipient’s ID and authorization for release.</label>}
+                    <div class="row">
+                      <button name="op" value="request-save" class="btn alt">Save details</button>
+                      @if(requestStatus=="Pending"){<button name="status" value="Processing" class="btn">Start processing</button>}
+                      @if(requestStatus=="Processing" && isVerified){<button name="status" value="Ready" class="btn">Issue certificate</button>}
+                      @if(requestStatus=="Ready"){<button name="status" value="Released" class="btn">Mark released</button>}
+                    </div>
+                  </form>
+                  @if(requestStatus=="Processing" && !isVerified){
+                    <div class="notice"><strong>Verification required</strong><p>Save the linked source record before recording the ID and authorization check.</p></div>
+                    @if(request.Int("record")>0){
+                      <form method="post" action="/action" class="stack verification">
+                        <FormFields State="State" Operation="verify"/><input type="hidden" name="record" value="@request.S("record")"/>
+                        <h3>Verify requester and record</h3>
+                        <label>Requester authorization<select name="basis" required><option value="">Choose authorization</option><option selected="@(State.V("basis")=="Self")">Self</option><option selected="@(State.V("basis")=="Authorized representative")">Authorized representative</option></select></label>
+                        <label class="row"><input class="check" name="identityChecked" type="checkbox" value="true" required /> I checked the requester’s ID and authorization.</label>
+                        <label class="row"><input class="check" name="recordChecked" type="checkbox" value="true" required /> I matched the request to the linked parish record.</label>
+                        <div><button class="btn">Save verification</button></div>
+                      </form>
+                    }
+                  }
+                  @if(isVerified){<p class="notice"><strong>Verified</strong> by @verification.S("staff") · @When(verification.S("verified_at"))</p>}
+                  <details><summary>Request activity</summary>@History(State.Detail.Child("history"))</details>
+                </section>
+              }else if(id==0){
+                <section class="card">@Filter(page,true,true,true)@RequestRows(requestRows)</section>
+              }
+              break;
+            case "appointments":
+              <header class="page-head"><h1>Appointments</h1><p class="muted">Available dates and times for the parish priest. All times are Philippine time.</p></header>
+              @if(State.IsAdmin){
+                <form method="post" action="/action" class="card stack">
+                  <FormFields State="State" Operation="appointment-slot"/><h2>Add priest availability</h2>
+                  <div class="fields"><label>Priest’s name<input name="priest" value="@State.V("priest")" required /></label>
+                  <label>Available from<input type="datetime-local" name="starts" value="@State.V("starts")" required /></label>
+                  <label>Available until<input type="datetime-local" name="ends" value="@State.V("ends")" required /></label></div>
+                  <div><button class="btn">Add available slot</button></div>
+                </form>
+              }
+              <section class="card stack section"><h2>Upcoming availability</h2>
+                @if(!State.Data.Items().Any()){<p class="empty">No availability has been posted yet.</p>}
+                @foreach(var slot in State.Data.Items()){
+                  var booked=slot.Int("booking")>0;
+                  <article class="slot-item stack">
+                    <div class="row between"><div><h3>@slot.S("priest")</h3><p>@Slot(slot.S("starts")) to @Slot(slot.S("ends"))</p></div>
+                      <span class="badge @(booked?"Released":"Ready")">@(booked?"Booked":"Available")</span></div>
+                    @if(booked){
+                      <p class="hint">@slot.S("requester") · @slot.S("purpose")</p>
+                      <details><summary>Cancel booking</summary><form method="post" action="/action"><FormFields State="State" Id="@slot.Int("id")" Operation="appointment-cancel"/><input name="booking" type="hidden" value="@slot.S("booking")"/><button class="btn alt danger">Confirm cancellation</button></form></details>
+                    }else{
+                      <details open="@(id==slot.Int("id"))"><summary>Book this slot</summary><form class="stack" method="post" action="/action">
+                        <FormFields State="State" Id="@slot.Int("id")" Operation="appointment-book"/>
+                        <div class="fields"><label>Requester name<input name="requester" value="@(id==slot.Int("id")?State.V("requester"):"")" required /></label>
+                        <label>Appointment purpose<input name="purpose" value="@(id==slot.Int("id")?State.V("purpose"):"")" required /></label></div><div><button class="btn">Confirm booking</button></div>
+                      </form></details>
+                    }
+                  </article>
+                }
+              </section>
+              break;
+            case "reports":
+              <header class="page-head"><h1>Reports</h1><p class="muted">Request activity, certificate issuance, and sacramental record counts.</p></header>
+              <section class="card stack">
+                <form class="filters" method="get"><input name="p" type="hidden" value="reports"/>
+                  <label>Period<select name="days"><option value="1" selected="@(State.Q("days")=="1")">Daily</option><option value="7" selected="@(State.Q("days")=="7")">Weekly</option><option value="30" selected="@(State.Q("days") is "" or "30")">Monthly</option></select></label>
+                  <label>From<input name="from" type="date" value="@State.Q("from")" /></label><label>To<input name="to" type="date" value="@State.Q("to")" /></label><div class="filter-actions row"><button class="btn">Apply</button><a class="btn alt" href="@Url(page)">Clear</a></div>
+                </form>
+                <p><strong>Reporting period</strong> @Date(State.Data.S("from")) to @Date(State.Data.S("to"))</p>
+                <div class="metrics">@foreach(var status in Statuses){<div class="metric"><span>@status</span><strong>@State.Data.Child("requests").Items().Count(r=>r.S("status")==status)</strong></div>}</div>
+                <h2>Certificate issuance</h2>
+                @if(!State.Data.Child("issuance").Items().Any()){<p class="hint">No certificates issued in this period.</p>}else{
+                  <div class="table-scroll" tabindex="0"><table><thead><tr><th>Certificate</th><th>Request</th><th>Type</th><th>Issued</th><th>Staff</th></tr></thead><tbody>
+                    @foreach(var item in State.Data.Child("issuance").Items()){<tr><td>@item.S("number")</td><td>@item.S("ref")</td><td>@item.S("type")</td><td>@When(item.S("issued"))</td><td>@item.S("staff")</td></tr>}
+                  </tbody></table></div>}
+                <h2>Sacramental records</h2>
+                <div class="table-scroll" tabindex="0"><table><thead><tr><th>Type</th><th>Records</th></tr></thead><tbody>
+                @foreach(var type in Types){<tr><td>@type</td><td>@State.Data.Child("counts").Items().FirstOrDefault(row=>row.S("type")==type).Int("count")</td></tr>}
+                </tbody></table></div><p class="hint">Use your browser’s Print command for a paper or PDF copy.</p>
+              </section>
+              break;
+            case "users" when State.IsAdmin:
+              <header class="page-head"><div class="row between"><h1>Users</h1>@if(!edit){<a class="btn" href="@Url(page,edit:true)">Add staff account</a>}</div><p class="muted">Only administrators can create and manage Parish Staff accounts.</p></header>
+              @if(edit && id==0){
+                <form method="post" action="/action" class="card stack">
+                  <FormFields State="State" Operation="staff-new"/><h2>Add staff account</h2>
+                  <div class="fields"><label>Full name<input name="name" value="@State.V("name")" required /></label>
+                  <label>Assigned email<input type="email" name="email" value="@State.V("email")" required /></label>
+                  <label>Temporary password<input type="password" name="password" autocomplete="new-password" required /></label>
+                  <label>Simulated ID and face check<select name="simulate"><option value="review">Unsuccessful · send for review</option><option value="pass" selected="@(State.V("simulate")=="pass")">Successful</option></select></label></div>
+                  <p class="hint">Use 8–128 characters with an uppercase letter, a number, and a special character.</p>
+                  <div class="row"><button class="btn">Create staff account</button><a href="@Url(page)" class="btn alt">Cancel</a></div>
+                </form>
+              }else if(id>0 && selectedAccount.ValueKind==JsonValueKind.Object){
+                <section class="card stack"><div class="row between"><h2>@selectedAccount.S("name")</h2><a class="btn alt" href="@Url(page)">All users</a></div>
+                  <dl><div><dt>Email</dt><dd>@selectedAccount.S("email")</dd></div><div><dt>Role</dt><dd>@selectedAccount.S("role")</dd></div><div><dt>Verification</dt><dd>@selectedAccount.S("verification")</dd></div></dl>
+                  <details><summary>Reset temporary password</summary>
+                    <form method="post" action="/action" class="row"><FormFields State="State" Operation="staff-manage"/><input type="hidden" name="action" value="reset"/><label>Temporary password<input type="password" name="password" required /></label><button class="btn alt">Save temporary password</button></form>
+                  </details>
+                  @if(id!=State.User.Int("id")){
+                    <form method="post" action="/action" class="row"><FormFields State="State" Operation="staff-manage"/>
+                      <button class="btn alt" name="action" value="@(selectedAccount.Int("active")==1?"deactivate":"activate")">@(selectedAccount.Int("active")==1?"Deactivate":"Activate")</button>
+                      @if(selectedAccount.S("verification")=="Awaiting administrator review"){<button class="btn alt" name="action" value="approve">Approve demo check</button><button class="btn alt danger" name="action" value="reject">Reject demo check</button>}
+                    </form>
+                  }
+                </section>
+              }else{
+                <section class="card"><div class="table-scroll" tabindex="0"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Account</th><th>Demo identity</th><th>Action</th></tr></thead><tbody>
+                @foreach(var item in State.Data.Items()){<tr><td>@item.S("name")</td><td>@item.S("email")</td><td>@item.S("role")</td><td>@(item.Int("active")==1?"Active":"Inactive")</td><td>@item.S("verification")</td><td><a class="btn alt" href="@Url(page,item.Int("id"))">Manage</a></td></tr>}
+                </tbody></table></div></section>
+              }
+              break;
+            case "audit" when State.IsAdmin:
+              <header class="page-head"><h1>Audit Log</h1><p class="muted">Record access, account activity, verifications, and document actions.</p></header>
+              <section class="card">@Filter(page,false,false,false)@History(State.Data,true)</section>
+              break;
+            case "backups" when State.IsAdmin:
+              <header class="page-head"><h1>Backups</h1><p class="muted">Create or restore a database snapshot.</p></header>
+              <section class="card stack">
+                <h2>Database backup</h2><p>Scheduled daily while the service is running.</p>
+                <form method="post" action="/action"><FormFields State="State" Operation="snapshot"/><button class="btn">Create backup</button></form>
+                @if(State.Data.Child("exists").ValueKind==JsonValueKind.True){
+                  <details><summary>Restore latest backup</summary><form class="stack" method="post" action="/action">
+                    <FormFields State="State" Operation="restore"/><p>This replaces current records, files, appointments, and verification history with the snapshot.</p>
+                    <label>Type RESTORE to confirm<input name="confirm" required /></label><div><button class="btn alt danger">Restore data</button></div>
+                  </form></details>
+                }
+              </section>
+              break;
+          }
+        </main>
+      </div>
+    </div>
+}
+</body>
+</html>
+
+@code {
+    [Parameter, EditorRequired] public ParishView State {get;set;} = default!;
+    const string Title="Online-Based Parish Records and Emerging Management System for St. Joseph Cathedral Parish In Alaminos City";
+    readonly string[] Types=["Baptism","Confirmation","Marriage","Death"];
+    readonly string[] Statuses=["Pending","Processing","Ready","Released"];
+    readonly (string Key,string Name,string Icon,bool Admin)[] Pages=[
+        ("dashboard","Dashboard","⌂",false),("parishioners","Parishioners","♙",false),("records","Sacramental Records","▤",false),
+        ("requests","Certificate Requests","▣",false),("appointments","Appointments","◷",false),("reports","Reports","▥",false),
+        ("users","Users","♧",true),("audit","Audit Log","≡",true),("backups","Backups","▱",true)];
+    readonly (string Label,string Key,string Link)[] Metrics=[
+        ("Total parishioners","parishioners","/?p=parishioners"),("Sacramental records","records","/?p=records"),
+        ("Pending requests","pending","/?p=requests&status=Pending"),("Ready for pickup","ready","/?p=requests&status=Ready")];
+    static string Url(string page,long id=0,bool edit=false)=>new ViewSpec(page,id,edit).Url();
+    string Value(string key,JsonElement row)=>State.V(key,row.S(key));
+    static string Reference(JsonElement row)=>string.Join(" / ",new[]{row.S("book"),row.S("page"),row.S("entry")}.Where(value=>value!=""));
+
+    RenderFragment RequestRows(IEnumerable<JsonElement> rows) => @<div>
+        @if(!rows.Any()){<p class="empty">There are no requests in this view.</p>}else{
+        <div class="request-table"><div class="table-scroll" tabindex="0"><table><thead><tr><th>Reference</th><th>Name on record</th><th>Certificate type</th><th>Received</th><th>Status</th><th>Action</th></tr></thead><tbody>
+        @foreach(var r in rows){<tr><td>@r.S("ref")</td><td>@r.S("subject")</td><td>@r.S("type")</td><td>@Date(r.S("received"))</td><td><span class="badge @r.S("status")">@r.S("status")</span></td><td><a class="btn alt" href="@Url("requests",r.Int("id"))">Open request</a></td></tr>}
+        </tbody></table></div></div><ul class="request-list">
+        @foreach(var r in rows){<li><div class="row between"><strong>@r.S("subject")</strong><span class="badge @r.S("status")">@r.S("status")</span></div>
+          <p class="hint">@r.S("type") · @Date(r.S("received"))</p><div class="row between"><span class="hint">@r.S("ref")</span><a class="btn alt" href="@Url("requests",r.Int("id"))">Open request</a></div></li>}
+        </ul>}
+    </div>;
+    RenderFragment Filter(string page,bool type,bool status,bool dates) => @<form class="filters" method="get">
+      <input name="p" type="hidden" value="@(page)"/><label>Search<input name="q" type="search" value="@State.Q("q")"/></label>
+      @if(type){<label>Type<select name="type"><option value="">All types</option>@foreach(var item in Types){<option selected="@(State.Q("type")==item)">@item</option>}</select></label>}
+      @if(status){<label>Status<select name="status"><option value="">All statuses</option>@foreach(var item in Statuses){<option selected="@(State.Q("status")==item)">@item</option>}</select></label>}
+      @if(dates){<label>From<input name="from" type="date" value="@State.Q("from")"/></label><label>To<input name="to" type="date" value="@State.Q("to")"/></label>}
+      <div class="filter-actions row"><button class="btn">Apply</button><a class="btn alt" href="@Url(page)">Clear</a></div>
+    </form>;
+    static RenderFragment History(JsonElement data,bool target=false) => @<div>
+       @if(!data.Items().Any()){<p class="hint">No activity recorded yet.</p>}else{
+       <div class="table-scroll" tabindex="0"><table><thead><tr><th>Date</th><th>Staff</th><th>Activity</th>@if(target){<th>Item</th>}</tr></thead><tbody>
+       @foreach(var row in data.Items()){<tr><td>@When(row.S("at"))</td><td>@row.S("actor")</td><td>@row.S("action")</td>@if(target){<td>@row.S("target")</td>}</tr>}
+       </tbody></table></div>}
+    </div>;
+}

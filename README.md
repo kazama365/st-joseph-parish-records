@@ -1,36 +1,34 @@
 # Online-Based Parish Records and Emerging Management System for St. Joseph Cathedral Parish In Alaminos City
 
-A classroom web application for the parish office. All initial people and records are fictional. Identity verification is simulated. The locally generated certificates are watermarked demonstration samples.
+Classroom demo for parish office staff. The backend is Java 21 and SQLite. The frontend is C# using ASP.NET Core and server-rendered Blazor components. The hosted demo encrypts database checkpoints in the existing Render PostgreSQL database. Keep records and documents fictional.
 
 ## Run locally
 
-Install Node.js 24. From this directory, run `npm start` and open http://127.0.0.1:4310/. Local mode uses Node's built-in SQLite database and needs no package installation. Choose **Use staff demo** or **Use administrator demo**. Local changes and backups are stored in the ignored `data` folder. Run `npm test` to verify the core workflow.
+Install Java 21 or later, Maven, and the .NET 10 SDK. From this directory, run these commands.
 
-## Demo workflow
+```powershell
+mvn package
+java -jar target/parish-backend-1.0.jar
+```
 
-1. Create a parishioner and an associated Baptism record.
-2. Open **Certificate Requests** and create a request. Start processing.
-3. Search for the correct record, select it, and save details. Open the sample PDF.
-4. Verify the linked record, issue the certificate, and mark it released.
-5. Open **Reports** to verify issuance. Administrators can also check **Audit Log**.
-6. In **Backups**, create a snapshot. Restoring replaces parishioners, sacramental records, requests, and certificates. It preserves the current accounts and audit history.
+In a second terminal in the same directory:
 
-## Permissions
+```powershell
+dotnet run --project ParishFrontend.csproj
+```
 
-| Capability | Parish Staff | Administrator |
-| --- | --- | --- |
-| Search and update records, process requests, preview and issue sample certificates, view reports | Yes | Yes |
-| Delete unlinked profiles and records | | Yes |
-| Manage staff, review simulated identity results, view audits, back up and restore records | | Yes |
+Open http://127.0.0.1:4310/. Select the local staff or administrator demo. The separate Java API binds to loopback port 4311. Local data and backup snapshots are kept in the ignored `data` folder.
 
-## Hosted classroom demo
+## Parish office workflows
 
-The Render blueprint uses a single Node web service with a Postgres connection. SQLite is the application database. The service saves encrypted SQLite checkpoints to Postgres before acknowledging changes and restores its latest checkpoint on boot. The two starter users are `admin@parish.test` and `staff@parish.test`. Retrieve the initial password from the `PARISH_DEMO_PASSWORD` environment variable in the service owner's Render dashboard. Share actual passwords privately. Shut down or migrate the demo before the free Postgres database expires.
+- **Staff accounts.** Administrator → Users → Add staff account. The account holder changes their temporary password on first sign-in. Identity outcomes are simulated.
+- **Confidential requests.** Start processing, link and save the register record, then verify the requester’s ID, authorization and match to the record. Verification unlocks preview and issuance. Confirm the recipient before release. Keep ID numbers and copies out of notes and attachments.
+- **Private documents.** Open the linked sacramental record to upload or download a PDF, JPEG, or PNG. Demo uploads are capped at 2 MB per file and 20 MB total. New issued PDFs are saved automatically and carry a sample watermark.
+- **Appointments.** The administrator enters the priest’s name, available date and time range in Philippine time. Staff can book or cancel an appointment from the available slots. An active booking reserves the entire slot.
+- **Audit and backup.** Verification, file access, and appointment actions are audited. Backup and restore include parish records, verifications, documents, and appointments. The current account and audit records are retained during restore.
 
-Hosted mode hides the local one-click demo sign-ins. It uses `DATABASE_URL`, `PARISH_DEMO_PASSWORD`, `PARISH_SNAPSHOT_KEY`, and Render's `RENDER_EXTERNAL_URL`. Retain the same snapshot key while a hosted database contains checkpoint data.
+## Render
 
-## Parish rollout
+The Docker image runs both applications in the existing service. The Java API binds to loopback. The C# application serves the browser and proxies authenticated data and document requests. Retain the existing Render environment values for `DATABASE_URL`, `PARISH_SNAPSHOT_KEY`, and `PARISH_DEMO_PASSWORD` during migration. The new backend opens the same encrypted checkpoint format and adds the new tables at startup.
 
-The built-in PDF generator is in `certificate.mjs`. For each of Baptism, Confirmation, Marriage, and Death, substitute the approved parish certificate format, map the verified record fields, and confirm signatures, numbering, and printable output with the parish. Keep the sample watermark until the office validates the live templates.
-
-Public submission and tracking are disabled. Use fictional data in this build. A real deployment needs approved identity verification, production privacy and retention settings, approved certificate templates, and performance verification with representative records and staff activity.
+The hosted sign-in accounts are `admin@parish.test` and `staff@parish.test`. Find the initial password in the Render service’s Environment settings. The public landing page requires staff credentials before any parish data is available. This demo uses fictional records, manual simulated ID checks, and watermarked sample PDFs.

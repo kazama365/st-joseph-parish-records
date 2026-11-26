@@ -6,6 +6,12 @@ CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY,person INTEGER NOT NUL
 CREATE UNIQUE INDEX IF NOT EXISTS register_reference ON records(type,book,page,entry) WHERE book<>'' AND page<>'' AND entry<>'';
 CREATE TABLE IF NOT EXISTS requests(id INTEGER PRIMARY KEY,ref TEXT NOT NULL UNIQUE,requester TEXT NOT NULL,subject TEXT NOT NULL,type TEXT NOT NULL,status TEXT DEFAULT 'Pending' CHECK(status IN ('Pending','Processing','Ready','Released')),received TEXT NOT NULL,record INTEGER REFERENCES records(id),notes TEXT,released TEXT);
 CREATE TABLE IF NOT EXISTS certificates(id INTEGER PRIMARY KEY,request INTEGER NOT NULL UNIQUE REFERENCES requests(id),number TEXT NOT NULL UNIQUE,issued TEXT NOT NULL,actor INTEGER NOT NULL REFERENCES users(id),snapshot TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS request_verifications(request INTEGER PRIMARY KEY REFERENCES requests(id),record INTEGER NOT NULL REFERENCES records(id),basis TEXT NOT NULL CHECK(basis IN ('Self','Authorized representative')),verified_at TEXT NOT NULL,verified_by INTEGER NOT NULL REFERENCES users(id));
+CREATE TABLE IF NOT EXISTS record_files(id INTEGER PRIMARY KEY,record INTEGER NOT NULL REFERENCES records(id),request INTEGER UNIQUE REFERENCES requests(id),name TEXT NOT NULL,mime TEXT NOT NULL,content BLOB NOT NULL,created_at TEXT NOT NULL,created_by INTEGER NOT NULL REFERENCES users(id));
+CREATE INDEX IF NOT EXISTS record_files_by_record ON record_files(record,id);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,target TEXT NOT NULL,entity INTEGER);
 CREATE INDEX IF NOT EXISTS records_find ON records(type,date,person);
 CREATE INDEX IF NOT EXISTS requests_find ON requests(status,received);
+CREATE TABLE IF NOT EXISTS priest_slots(id INTEGER PRIMARY KEY,priest TEXT NOT NULL,starts TEXT NOT NULL,ends TEXT NOT NULL,created_by INTEGER NOT NULL REFERENCES users(id),UNIQUE(priest,starts),CHECK(ends>starts));
+CREATE TABLE IF NOT EXISTS appointments(id INTEGER PRIMARY KEY,slot INTEGER NOT NULL REFERENCES priest_slots(id),requester TEXT NOT NULL,purpose TEXT NOT NULL,booked_at TEXT NOT NULL,staff INTEGER NOT NULL REFERENCES users(id),cancelled TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS active_appointment_per_slot ON appointments(slot) WHERE cancelled IS NULL;
