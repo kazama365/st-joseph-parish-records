@@ -1,4 +1,11 @@
-<aside class="notice">
-  <strong>Confidential parish documents</strong>
-  <p>Check the requester’s ID and authorization, then match the parish record before preview or issuance. Share certificates only with the verified recipient. Keep ID numbers and copies out of request notes and attachments.</p>
+<aside class="notice confidential-warning" aria-label="Confidential document warning">
+  <strong>Warning: Confidential parish documents</strong>
+  @if(RecordView){
+    <p>Only authorized parish staff may view, upload, or download these files. Upload parish documents for this record only. Keep government ID copies, ID numbers, and unrelated personal files out of the system.</p>
+  } else {
+    <p>Check the requester’s ID and authorization and match the parish record before preview or issuance. Release the document only to the verified recipient. Keep ID numbers and copies out of request notes and attachments.</p>
+  }
 </aside>
+@code {
+    [Parameter] public bool RecordView {get;set;}
+}

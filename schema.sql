@@ -1,6 +1,10 @@
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,name TEXT NOT NULL,email TEXT NOT NULL UNIQUE,password TEXT NOT NULL,role TEXT CHECK(role IN ('Administrator','Parish Staff')),active INTEGER DEFAULT 1,verification TEXT DEFAULT 'Awaiting demo check',must_reset INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),seen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS session_passkeys(token TEXT PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS staff_id_reviews(user_id INTEGER PRIMARY KEY REFERENCES users(id),reviewer INTEGER NOT NULL REFERENCES users(id),reviewed_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS staff_passkeys(credential TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id),public_key TEXT NOT NULL,sign_count INTEGER NOT NULL,created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS staff_passkeys_by_user ON staff_passkeys(user_id);
 CREATE TABLE IF NOT EXISTS parishioners(id INTEGER PRIMARY KEY,name TEXT NOT NULL,birth TEXT NOT NULL,address TEXT,contact TEXT,UNIQUE(name,birth));
 CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY,person INTEGER NOT NULL REFERENCES parishioners(id),type TEXT NOT NULL CHECK(type IN ('Baptism','Confirmation','Marriage','Death')),date TEXT NOT NULL,book TEXT,page TEXT,entry TEXT,minister TEXT,detail TEXT,UNIQUE(person,type,date));
 CREATE UNIQUE INDEX IF NOT EXISTS register_reference ON records(type,book,page,entry) WHERE book<>'' AND page<>'' AND entry<>'';
@@ -15,3 +19,4 @@ CREATE INDEX IF NOT EXISTS requests_find ON requests(status,received);
 CREATE TABLE IF NOT EXISTS priest_slots(id INTEGER PRIMARY KEY,priest TEXT NOT NULL,starts TEXT NOT NULL,ends TEXT NOT NULL,created_by INTEGER NOT NULL REFERENCES users(id),UNIQUE(priest,starts),CHECK(ends>starts));
 CREATE TABLE IF NOT EXISTS appointments(id INTEGER PRIMARY KEY,slot INTEGER NOT NULL REFERENCES priest_slots(id),requester TEXT NOT NULL,purpose TEXT NOT NULL,booked_at TEXT NOT NULL,staff INTEGER NOT NULL REFERENCES users(id),cancelled TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS active_appointment_per_slot ON appointments(slot) WHERE cancelled IS NULL;
+CREATE TABLE IF NOT EXISTS staff_passkey_handles(user_id INTEGER PRIMARY KEY REFERENCES users(id),handle TEXT NOT NULL UNIQUE);

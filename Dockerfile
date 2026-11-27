@@ -1,11 +1,11 @@
 FROM maven:3.9-eclipse-temurin-21 AS backend
 WORKDIR /build
-COPY pom.xml Parish.java ./
+COPY pom.xml Parish.java Passkeys.java ./
 RUN mvn -B -DskipTests package
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS frontend
 WORKDIR /build
-COPY ParishFrontend.csproj Frontend.cs *.razor styles.css ./
+COPY ParishFrontend.csproj Frontend.cs *.razor styles.css browser-auth.js ./
 RUN dotnet publish ParishFrontend.csproj -c Release -o /app
 
 FROM eclipse-temurin:21-jre-noble AS jre

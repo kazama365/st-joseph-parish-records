@@ -20,26 +20,36 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>@Title</title>
   <link rel="stylesheet" href="/styles.css" />
+  <script src="/browser-auth.js" defer></script>
 </head>
 <body>
-@if (State.User.ValueKind != JsonValueKind.Object || State.User.Int("mustReset") == 1) {
-    var reset = State.User.Int("mustReset")==1;
+@if (State.User.ValueKind != JsonValueKind.Object) {
+    var reset = State.SignInStage=="password";
+    var passkey = State.SignInStage is "register" or "assert";
+    var enrolling = State.SignInStage=="register";
     <main class="auth">
       <section class="auth-identity"><span class="mark" aria-hidden="true">✝</span><p>Parish Office · Alaminos City, Pangasinan</p><h1>@Title</h1></section>
       <section class="auth-panel"><article class="stack">
-        <h2>@(reset ? "Choose a new password" : "Staff sign-in")</h2>
-        <p class="muted">@(reset ? "Change the temporary password before you continue." : "Use your assigned parish office account.")</p>
+        <h2>@(reset ? "Choose a new password" : enrolling ? "Set up your device passkey" : passkey ? "Verify with your device" : "Staff sign-in")</h2>
+        <p class="muted">@(reset ? "Change the temporary password before setting up your passkey." : passkey ? "Your device may use Face ID, Windows Hello, fingerprint, or its device PIN. The parish system saves your passkey’s public key." : "Use your assigned parish office account and a device passkey.")</p>
         @if (State.Error is not null) { <p class="error" role="alert">@State.Error</p> }
-        <form method="post" action="/action" class="stack">
-          <FormFields State="State" Operation="@(reset ? "password" : "login")"/>
-          @if (reset) { <label>Current password<input name="current" type="password" autocomplete="current-password" required /></label> }
-          else { <label>Email address<input name="email" type="email" value="@State.V("email")" autocomplete="username" required /></label> }
-          <label>Password<input name="password" type="password" autocomplete="@(reset ? "new-password" : "current-password")" required /></label>
-          <button class="btn">@(reset ? "Save password" : "Sign in")</button>
-        </form>
+        @if (passkey) {
+          <div class="stack passkey-stage">
+            <button type="button" class="btn" data-passkey-step="@State.SignInStage" data-csrf="@State.Csrf">@(enrolling?"Create device passkey":"Continue with passkey")</button>
+            <p id="passkey-status" class="hint" role="status" aria-live="polite"></p>
+            <noscript>Enable JavaScript in your browser to use a device passkey.</noscript>
+          </div>
+        } else {
+          <form method="post" action="/action" class="stack">
+            <FormFields State="State" Operation="@(reset ? "password" : "login")"/>
+            @if (reset) { <PasswordField Label="New password" Autocomplete="new-password" NewPassword="true"/><p class="hint">Use at least 8 characters with an uppercase letter, a number, and a special character.</p> }
+            else { <label>Email address<input name="email" type="email" value="@State.V("email")" autocomplete="username" required /></label><PasswordField/> }
+            <button class="btn">@(reset ? "Save password" : "Sign in")</button>
+          </form>
+        }
         <div class="footer-note stack">
-          @if (reset) {
-            <form method="post" action="/action"><FormFields State="State" Operation="logout"/><button class="btn alt">Sign out</button></form>
+          @if (reset || passkey) {
+            <form method="post" action="/action"><FormFields State="State" Operation="cancel-sign-in"/><button class="btn alt">Cancel sign-in</button></form>
           } else if (!State.Hosted) {
             <div><strong>Classroom demo</strong><p class="hint">Use fictional records and simulated identity checks.</p></div>
             <form method="post" action="/action" class="row"><FormFields State="State"/>
@@ -148,9 +158,11 @@
                   <dl><div><dt>Name</dt><dd>@record.S("name")</dd></div><div><dt>Date</dt><dd>@Date(record.S("date"))</dd></div><div><dt>Minister</dt><dd>@record.S("minister")</dd></div><div><dt>Book / page / entry</dt><dd>@Reference(record)</dd></div><div><dt>Details</dt><dd>@record.S("detail")</dd></div></dl>
                   <div class="row"><a class="btn alt" href="@Url(page,id,true)">Edit record</a></div>
                   <h3>Private documents</h3>
+                  <ConfidentialNotice RecordView="true"/>
                   <p class="hint">Attach a fictional PDF, JPEG, or PNG up to 2 MB. Issued certificates appear here automatically.</p>
-                  <form method="post" action="/action" enctype="multipart/form-data" class="row">
-                    <FormFields State="State" Operation="upload"/><label>Choose a file<input name="document" type="file" accept=".pdf,.jpg,.jpeg,.png" required /></label><button class="btn alt">Upload document</button>
+                  <form method="post" action="/action" enctype="multipart/form-data" class="stack">
+                    <FormFields State="State" Operation="upload"/><div class="row"><label>Choose a file<input name="document" type="file" accept=".pdf,.jpg,.jpeg,.png" required /></label><button class="btn alt">Upload document</button></div>
+                    <label class="row"><input type="checkbox" class="check" name="confidentialityAcknowledged" value="true" required /> I confirm this is an authorized parish document for this record.</label>
                   </form>
                   @if(!State.Detail.Child("files").Items().Any()&&!State.Detail.Child("olderCertificates").Items().Any()){<p class="hint">No documents attached to this record.</p>}
                   <ul class="document-list">
@@ -240,7 +252,7 @@
                   <details><summary>Request activity</summary>@History(State.Detail.Child("history"))</details>
                 </section>
               }else if(id==0){
-                <section class="card">@Filter(page,true,true,true)@RequestRows(requestRows)</section>
+                <section class="card stack"><ConfidentialNotice/>@Filter(page,true,true,true)@RequestRows(requestRows)</section>
               }
               break;
             case "appointments":
@@ -302,27 +314,40 @@
                   <FormFields State="State" Operation="staff-new"/><h2>Add staff account</h2>
                   <div class="fields"><label>Full name<input name="name" value="@State.V("name")" required /></label>
                   <label>Assigned email<input type="email" name="email" value="@State.V("email")" required /></label>
-                  <label>Temporary password<input type="password" name="password" autocomplete="new-password" required /></label>
-                  <label>Simulated ID and face check<select name="simulate"><option value="review">Unsuccessful · send for review</option><option value="pass" selected="@(State.V("simulate")=="pass")">Successful</option></select></label></div>
+                  <PasswordField Label="Temporary password" Autocomplete="new-password" NewPassword="true"/>
+                  </div>
+                  <p class="notice">The staff account stays blocked until an administrator checks the staff member’s ID in person.</p>
                   <p class="hint">Use 8–128 characters with an uppercase letter, a number, and a special character.</p>
                   <div class="row"><button class="btn">Create staff account</button><a href="@Url(page)" class="btn alt">Cancel</a></div>
                 </form>
               }else if(id>0 && selectedAccount.ValueKind==JsonValueKind.Object){
                 <section class="card stack"><div class="row between"><h2>@selectedAccount.S("name")</h2><a class="btn alt" href="@Url(page)">All users</a></div>
-                  <dl><div><dt>Email</dt><dd>@selectedAccount.S("email")</dd></div><div><dt>Role</dt><dd>@selectedAccount.S("role")</dd></div><div><dt>Verification</dt><dd>@selectedAccount.S("verification")</dd></div></dl>
-                  <details><summary>Reset temporary password</summary>
-                    <form method="post" action="/action" class="row"><FormFields State="State" Operation="staff-manage"/><input type="hidden" name="action" value="reset"/><label>Temporary password<input type="password" name="password" required /></label><button class="btn alt">Save temporary password</button></form>
-                  </details>
+                  <dl><div><dt>Email</dt><dd>@selectedAccount.S("email")</dd></div><div><dt>Role</dt><dd>@selectedAccount.S("role")</dd></div><div><dt>Staff ID review</dt><dd>@IdentityStatus(selectedAccount)</dd></div><div><dt>Device passkey</dt><dd>@(selectedAccount.Int("has_passkey")==1?"Enrolled":"Awaiting enrollment")</dd></div></dl>
+                  @if(selectedAccount.S("reviewed_at")!=""){<p class="hint">ID checked by @selectedAccount.S("id_reviewer") · @When(selectedAccount.S("reviewed_at"))</p>}
                   @if(id!=State.User.Int("id")){
+                    @if(selectedAccount.S("reviewed_at")=="" && !IsDemoIdentity(selectedAccount)){
+                      <form method="post" action="/action" class="stack verification">
+                        <FormFields State="State" Operation="staff-manage"/><input type="hidden" name="action" value="approve"/>
+                        <h3>Verify staff ID</h3><p class="hint">Check the staff member’s valid photo ID in person. The system stores who performed the check and when.</p>
+                        <label class="row"><input type="checkbox" class="check" name="staffIdChecked" value="true" required /> I checked the original ID and confirmed it belongs to this staff member.</label>
+                        <div><button class="btn">Approve ID check</button></div>
+                      </form>
+                    }
+                    <details><summary>Reset password and passkey</summary>
+                      <form method="post" action="/action" class="stack"><FormFields State="State" Operation="staff-manage"/><input type="hidden" name="action" value="reset"/>
+                        <p class="hint">This signs the staff member out and requires a new ID check before they enroll another passkey.</p>
+                        <PasswordField Label="Temporary password" Autocomplete="new-password" NewPassword="true"/><div><button class="btn alt">Save temporary password</button></div>
+                      </form>
+                    </details>
                     <form method="post" action="/action" class="row"><FormFields State="State" Operation="staff-manage"/>
                       <button class="btn alt" name="action" value="@(selectedAccount.Int("active")==1?"deactivate":"activate")">@(selectedAccount.Int("active")==1?"Deactivate":"Activate")</button>
-                      @if(selectedAccount.S("verification")=="Awaiting administrator review"){<button class="btn alt" name="action" value="approve">Approve demo check</button><button class="btn alt danger" name="action" value="reject">Reject demo check</button>}
+                      @if(selectedAccount.S("reviewed_at")=="" && !IsDemoIdentity(selectedAccount) && selectedAccount.S("verification")!="Rejected by administrator"){<button class="btn alt danger" name="action" value="reject">Reject ID check</button>}
                     </form>
                   }
                 </section>
               }else{
-                <section class="card"><div class="table-scroll" tabindex="0"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Account</th><th>Demo identity</th><th>Action</th></tr></thead><tbody>
-                @foreach(var item in State.Data.Items()){<tr><td>@item.S("name")</td><td>@item.S("email")</td><td>@item.S("role")</td><td>@(item.Int("active")==1?"Active":"Inactive")</td><td>@item.S("verification")</td><td><a class="btn alt" href="@Url(page,item.Int("id"))">Manage</a></td></tr>}
+                <section class="card"><div class="table-scroll" tabindex="0"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Account</th><th>Staff ID review</th><th>Action</th></tr></thead><tbody>
+                @foreach(var item in State.Data.Items()){<tr><td>@item.S("name")</td><td>@item.S("email")</td><td>@item.S("role")</td><td>@(item.Int("active")==1?(IdentityStatus(item)=="ID check required"||IdentityStatus(item)=="Rejected"?"Blocked":"Enabled"):"Inactive")</td><td>@IdentityStatus(item)</td><td><a class="btn alt" href="@Url(page,item.Int("id"))">Manage</a></td></tr>}
                 </tbody></table></div></section>
               }
               break;
@@ -366,6 +391,8 @@
     static string Url(string page,long id=0,bool edit=false)=>new ViewSpec(page,id,edit).Url();
     string Value(string key,JsonElement row)=>State.V(key,row.S(key));
     static string Reference(JsonElement row)=>string.Join(" / ",new[]{row.S("book"),row.S("page"),row.S("entry")}.Where(value=>value!=""));
+    static bool IsDemoIdentity(JsonElement account)=>(account.S("email") is "admin@parish.test" or "staff@parish.test") && account.S("verification")=="Simulated verification passed";
+    static string IdentityStatus(JsonElement account)=>account.S("reviewed_at")!=""?"ID checked":IsDemoIdentity(account)?"Demo account":account.S("verification")=="Rejected by administrator"?"Rejected":"ID check required";
 
     RenderFragment RequestRows(IEnumerable<JsonElement> rows) => @<div>
         @if(!rows.Any()){<p class="empty">There are no requests in this view.</p>}else{

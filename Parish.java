@@ -27,8 +27,9 @@ public final class Parish {
     final Path folder, database, backup;
     final Connection db;
     final Hosted hosted;
+    final Passkeys passkeys;
     final String demoPassword;
-    record Reply(Object data, String token) {}
+    record Reply(Object data, String token, String ticket) {}
     record FileBytes(byte[] bytes,String type,String name,boolean inline) {}
     record User(long id,String name,String email,String role,int mustReset) {}
     static final class Problem extends RuntimeException {
@@ -54,6 +55,7 @@ public final class Parish {
         exec("PRAGMA busy_timeout=3000");
         String schema = Files.readString(Path.of(env("PARISH_SCHEMA","schema.sql"))).replace("\uFEFF","");
         for(String statement:schema.split(";")) if(!statement.isBlank()) exec(statement);
+        passkeys=new Passkeys(this);
         seed();
         if(hosted!=null && hosted.revision==0) save(false);
     }
@@ -164,10 +166,23 @@ public final class Parish {
     }
     User session(String token) throws Exception {
         if(token==null || !token.matches("[a-f0-9]{64}")) return null;
-        var row=row("SELECT u.* FROM users u JOIN sessions s ON u.id=s.user_id WHERE s.token=? AND u.active=1 AND s.seen>?",hex(sha(token)),System.currentTimeMillis()-1800000);
+        var row=row("SELECT u.* FROM users u JOIN sessions s ON u.id=s.user_id JOIN session_passkeys p ON p.token=s.token WHERE s.token=? AND u.active=1 AND s.seen>?",hex(sha(token)),System.currentTimeMillis()-1800000);
         if(row==null) return null;
         run("UPDATE sessions SET seen=? WHERE token=? AND seen<?",System.currentTimeMillis(),hex(sha(token)),System.currentTimeMillis()-60000);
         return user(row);
+    }
+    boolean identityAllowed(Map<String,Object> account) throws SQLException {
+        String email=str(account,"email"), status=str(account,"verification");
+        if(List.of("admin@parish.test","staff@parish.test").contains(email) && status.equals("Simulated verification passed")) return true;
+        return status.equals("Approved by administrator") && row("SELECT 1 FROM staff_id_reviews WHERE user_id=?",account.get("id"))!=null;
+    }
+    Reply openVerifiedSession(User user) throws Exception {
+        String token=hex(random(32)), digest=hex(sha(token));
+        run("DELETE FROM sessions WHERE seen<?",System.currentTimeMillis()-1800000);
+        run("INSERT INTO sessions VALUES(?,?,?)",digest,user.id,System.currentTimeMillis());
+        run("INSERT INTO session_passkeys VALUES(?)",digest);
+        audit(user,"Signed in with a device passkey","Staff sign-in",user.id);
+        return new Reply(user,token,"");
     }
 
     void seed() throws Exception {
@@ -220,31 +235,29 @@ public final class Parish {
         return out.append("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n").append(xref).append("\n%%EOF\n").toString().getBytes(StandardCharsets.US_ASCII);
     }
 
-    Object route(String method,String path,Map<String,String> query,Map<String,Object> body,User user,String token) throws Exception {
+    Object route(String method,String path,Map<String,String> query,Map<String,Object> body,User user,String token,String ticket) throws Exception {
         if(path.equals("/health") && method.equals("GET")) return object("ready",true);
         if(path.equals("/me") && method.equals("GET")) return user;
+        if(path.startsWith("/passkey/")) return passkeys.route(method,path,body,ticket);
         if(path.equals("/login") && method.equals("POST")){
             var account=row("SELECT * FROM users WHERE email=?",email(body));
             if(account==null || num(account.get("active"))!=1 || !checkPassword(str(body,"password"),str(account,"password")))
                 throw fail(401,"Check your email and password.");
             var current=user(account);
-            if(!List.of("Simulated verification passed","Approved by administrator").contains(str(account,"verification"))){
-                audit(current,"Demo identity check failed","Staff sign-in",current.id);
-                throw fail(403,"Administrator identity review is required.");
+            if(!identityAllowed(account)){
+                audit(current,"ID review required","Staff sign-in",current.id);
+                throw fail(403,"An administrator must check your staff ID before you can sign in.");
             }
-            String newToken=hex(random(32));
             return atomic(()->{
                 if(token!=null) run("DELETE FROM sessions WHERE token=?",hex(sha(token)));
-                run("DELETE FROM sessions WHERE seen<?",System.currentTimeMillis()-1800000);
-                run("INSERT INTO sessions VALUES(?,?,?)",hex(sha(newToken)),current.id,System.currentTimeMillis());
-                audit(current,"Signed in","Staff sign-in",current.id);
-                return new Reply(current,newToken);
+                return new Reply(null,"",passkeys.start(current.id));
             });
         }
         if(user==null) throw fail(401,"Sign in to continue.");
         if(path.equals("/logout") && method.equals("POST")){
             run("DELETE FROM sessions WHERE token=?",hex(sha(token)));
-            return new Reply(null,"");
+            passkeys.clear(ticket);
+            return new Reply(null,"","");
         }
         if(path.equals("/password") && method.equals("POST")){
             String newPassword=password(body);
@@ -403,31 +416,42 @@ public final class Parish {
         }
         if(section.equals("users")){
             admin(user);
-            if(id==0 && method.equals("GET")) return rows("SELECT id,name,email,role,active,verification FROM users ORDER BY id");
+            if(id==0 && method.equals("GET")) return rows("SELECT u.id,u.name,u.email,u.role,u.active,u.verification,v.reviewed_at,r.name AS id_reviewer,EXISTS(SELECT 1 FROM staff_passkeys k WHERE k.user_id=u.id) AS has_passkey FROM users u LEFT JOIN staff_id_reviews v ON v.user_id=u.id LEFT JOIN users r ON r.id=v.reviewer ORDER BY u.id");
             if(id==0 && method.equals("POST")) return atomic(()->{
                 if(!str(body,"role").isBlank() && !str(body,"role").equals(STAFF)) throw fail(400,"Only Parish Staff accounts can be created here.");
                 var name=text(body,"name","Full name",true,160); var mail=email(body);
-                String verification=str(body,"simulate").equals("pass")?"Simulated verification passed":"Awaiting administrator review";
+                String verification="Awaiting administrator review";
                 long key=insert("INSERT INTO users(name,email,password,role,verification,must_reset) VALUES(?,?,?,?,?,1)",name,mail,passwordHash(password(body)),STAFF,verification);
-                audit(user,"Created staff account",mail,key); audit(user,"Demo identity result",verification,key);
+                audit(user,"Created staff account pending ID review",mail,key);
                 return object("id",key);
             });
             if(id>0 && method.equals("PUT")) return atomic(()->{
                 var account=require(row("SELECT * FROM users WHERE id=?",id),"Staff account not found.");
                 String op=str(body,"action");
-                if(id==user.id && !op.equals("reset")) throw fail(400,"You cannot change your own account access here.");
+                if(id==user.id) throw fail(400,"You cannot change your own account access here.");
                 switch(op){
                     case "activate","deactivate" -> {
                         run("UPDATE users SET active=? WHERE id=?",op.equals("activate")?1:0,id);
-                        if(op.equals("deactivate")) run("DELETE FROM sessions WHERE user_id=?",id);
+                        if(op.equals("deactivate")) { run("DELETE FROM sessions WHERE user_id=?",id); passkeys.revoke(id); }
                     }
                     case "approve","reject" -> {
-                        run("UPDATE users SET verification=? WHERE id=?",op.equals("approve")?"Approved by administrator":"Rejected by administrator",id);
-                        if(op.equals("reject")) run("DELETE FROM sessions WHERE user_id=?",id);
+                        if(op.equals("approve")){
+                            if(!yes(body,"staffIdChecked")) throw fail(400,"Confirm that you checked the staff ID in person.");
+                            run("INSERT OR REPLACE INTO staff_id_reviews VALUES(?,?,?)",id,user.id,now());
+                            run("UPDATE users SET verification='Approved by administrator' WHERE id=?",id);
+                        }else{
+                            run("DELETE FROM staff_id_reviews WHERE user_id=?",id);
+                            run("UPDATE users SET verification='Rejected by administrator' WHERE id=?",id);
+                            run("DELETE FROM sessions WHERE user_id=?",id);
+                            passkeys.revoke(id);
+                        }
                     }
                     case "reset" -> {
-                        run("UPDATE users SET password=?,must_reset=1 WHERE id=?",passwordHash(password(body)),id);
+                        run("UPDATE users SET password=?,must_reset=1,verification='Awaiting administrator review' WHERE id=?",passwordHash(password(body)),id);
                         run("DELETE FROM sessions WHERE user_id=?",id);
+                        run("DELETE FROM staff_id_reviews WHERE user_id=?",id);
+                        run("DELETE FROM staff_passkeys WHERE user_id=?",id);
+                        passkeys.revoke(id);
                     }
                     default -> throw fail(400,"Choose an account action.");
                 }
@@ -496,6 +520,7 @@ public final class Parish {
     }
     Object storeFile(Map<String,Object> body,User user,long record) throws Exception {
         return atomic(()->{
+            if(!yes(body,"confidentialityAcknowledged")) throw fail(400,"Acknowledge the confidential document warning before uploading.");
             String raw=str(body,"content");
             if(raw.length()>((FILE_LIMIT+2)/3)*4) throw fail(413,"Choose a file up to 2 MB.");
             byte[] content;
@@ -641,6 +666,7 @@ public final class Parish {
                 path=path.substring(4);
                 var authorization=exchange.getRequestHeaders().getFirst("Authorization");
                 String token=authorization!=null && authorization.startsWith("Bearer ")?authorization.substring(7):null;
+                String ticket=exchange.getRequestHeaders().getFirst("X-Parish-Step");
                 Object result;
                 synchronized(this){
                     long before=count("SELECT total_changes() n");
@@ -657,7 +683,7 @@ public final class Parish {
                         if(body==null) throw fail(400,"Send a JSON object.");
                     }
                     Problem problem=null;
-                    try{result=route(method,path,query(exchange.getRequestURI().getRawQuery()),body,user,token);}
+                    try{result=route(method,path,query(exchange.getRequestURI().getRawQuery()),body,user,token,ticket);}
                     catch(Problem raised){problem=raised;result=null;}
                     if(hosted!=null && before!=count("SELECT total_changes() n") && !path.equals("/backups")){
                         try{save(false);}catch(Exception error){
@@ -669,7 +695,8 @@ public final class Parish {
                     if(problem!=null) throw problem;
                 }
                 if(result instanceof Reply reply){
-                    exchange.getResponseHeaders().set("X-Parish-Session",reply.token);
+                    if(reply.token!=null) exchange.getResponseHeaders().set("X-Parish-Session",reply.token);
+                    if(reply.ticket!=null) exchange.getResponseHeaders().set("X-Parish-Step",reply.ticket);
                     sendJson(exchange,200,reply.data);
                 }else if(result instanceof FileBytes file){
                     String name=URLEncoder.encode(file.name,StandardCharsets.UTF_8).replace("+","%20");

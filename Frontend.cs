@@ -27,7 +27,8 @@ builder.Services.AddHttpClient<ParishApi>(client => {
 var app = builder.Build();
 app.Use(async (context, next) => {
     if(hosted) context.Request.Scheme = "https";
-    context.Response.Headers.CacheControl = "no-store";
+    context.Response.Headers.CacheControl = "no-cache, no-store";
+    context.Response.Headers.Pragma = "no-cache";
     context.Response.Headers.XContentTypeOptions = "nosniff";
     context.Response.Headers["Referrer-Policy"] = "no-referrer";
     context.Response.Headers.ContentSecurityPolicy = "default-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
@@ -35,6 +36,7 @@ app.Use(async (context, next) => {
 });
 app.UseAntiforgery();
 app.MapGet("/styles.css", () => Results.File(Path.Combine(AppContext.BaseDirectory,"styles.css"),"text/css"));
+app.MapGet("/browser-auth.js", () => Results.File(Path.Combine(AppContext.BaseDirectory,"browser-auth.js"),"text/javascript"));
 app.MapGet("/healthz", async (HttpContext ctx, ParishApi api) => {
     try { using var reply = await api.Send(ctx,"/health"); return reply.IsSuccessStatusCode ? Results.Ok() : Results.StatusCode(503); }
     catch (HttpRequestException) { return Results.StatusCode(503); }
@@ -49,6 +51,24 @@ app.MapGet("/documents/{kind}/{id:long}/{file:long?}", async Task<IResult> (Http
     if (reply.Content.Headers.ContentDisposition is { } disposition) ctx.Response.Headers.ContentDisposition = disposition.ToString();
     return Results.Bytes(await reply.Content.ReadAsByteArrayAsync(),reply.Content.Headers.ContentType?.MediaType);
 });
+app.MapPost("/passkey/{step}", async Task<IResult> (HttpContext ctx, ParishApi api, IAntiforgery forms, string step) => {
+    if(step is not ("options" or "complete")) return Results.NotFound();
+    if(ctx.Request.ContentLength > 24_000) return Results.StatusCode(413);
+    try {
+        await forms.ValidateRequestAsync(ctx);
+        using var body = await JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken:ctx.RequestAborted);
+        if(body.RootElement.ValueKind!=JsonValueKind.Object) return Results.BadRequest(new {error="Invalid passkey data."});
+        using var reply = await api.Send(ctx,"/passkey/"+step,"POST",body.RootElement);
+        ParishApi.ApplyCookies(ctx,reply,hosted);
+        return Results.Text(await reply.Content.ReadAsStringAsync(),"application/json",statusCode:(int)reply.StatusCode);
+    } catch(AntiforgeryValidationException) {
+        return Results.BadRequest(new {error="Refresh the page and try again."});
+    } catch(JsonException) {
+        return Results.BadRequest(new {error="Invalid passkey data."});
+    } catch(HttpRequestException) {
+        return Results.Json(new {error="The parish service could not be reached."},statusCode:503);
+    }
+});
 app.MapPost("/action", async Task<IResult> (HttpContext ctx, ParishApi api, IAntiforgery forms) => {
     try { await forms.ValidateRequestAsync(ctx); }
     catch (AntiforgeryValidationException) { return Results.BadRequest("The page expired. Refresh it and try again."); }
@@ -62,11 +82,12 @@ app.MapPost("/action", async Task<IResult> (HttpContext ctx, ParishApi api, IAnt
     var spec = ViewSpec.FromForm(form);
     var details = form.Where(pair=>!pair.Key.StartsWith("__",StringComparison.Ordinal))
         .ToDictionary(pair=>pair.Key,pair=>(object?)pair.Value.ToString());
-    foreach(var name in new[]{"similar","identityChecked","recordChecked","releaseConfirmed"}) details[name] = Get(name) == "true";
+    foreach(var name in new[]{"similar","identityChecked","recordChecked","releaseConfirmed","staffIdChecked","confidentialityAcknowledged"}) details[name] = Get(name) == "true";
     (string path,string method,ViewSpec destination) = action switch {
         "login" or "demo-staff" or "demo-admin" => ("/login","POST",new ViewSpec("dashboard")),
         "logout" => ("/logout","POST",new ViewSpec("dashboard")),
-        "password" => ("/password","POST",new ViewSpec("dashboard")),
+        "password" => ("/passkey/password","POST",new ViewSpec("dashboard")),
+        "cancel-sign-in" => ("/passkey/cancel","POST",new ViewSpec("dashboard")),
         "person-new" => ("/parishioners","POST",new ViewSpec("parishioners")),
         "person-edit" => ($"/parishioners/{id}","PUT",new ViewSpec("parishioners",id)),
         "person-delete" => ($"/parishioners/{id}","DELETE",new ViewSpec("parishioners")),
@@ -105,12 +126,7 @@ app.MapPost("/action", async Task<IResult> (HttpContext ctx, ParishApi api, IAnt
     try{
         using var reply=await api.Send(ctx,path,method,details);
         if(!reply.IsSuccessStatusCode) return await Page(ctx,api,forms,hosted,spec,await ParishApi.Error(reply),form);
-        if(reply.Headers.TryGetValues("X-Parish-Session",out var tokens)){
-            var token=tokens.SingleOrDefault()??"";
-            var options=new CookieOptions{HttpOnly=true,Secure=hosted||ctx.Request.IsHttps,SameSite=SameSiteMode.Strict,Path="/",IsEssential=true};
-            if(token.Length==0) ctx.Response.Cookies.Delete("parish_session",options);
-            else ctx.Response.Cookies.Append("parish_session",token,options);
-        }
+        ParishApi.ApplyCookies(ctx,reply,hosted);
         if(action is "person-new" or "record-new" or "request-new" or "staff-new"){
             using var result=JsonDocument.Parse(await reply.Content.ReadAsStreamAsync());
             destination=destination with {Id=result.RootElement.Int("id")};
@@ -124,6 +140,8 @@ static async Task<IResult> Page(HttpContext ctx,ParishApi api,IAntiforgery forms
     var state=new ParishView(spec,forms.GetAndStoreTokens(ctx).RequestToken??"",hosted,values,ctx.Request.Query){Error=error};
     try{
         state.User=await api.Get(ctx,"/me");
+        if(state.User.ValueKind!=JsonValueKind.Object && ctx.Request.Cookies.ContainsKey("parish_step"))
+            state.SignInStage=(await api.Get(ctx,"/passkey/stage")).S("stage");
         if(state.User.ValueKind==JsonValueKind.Object && state.User.Int("mustReset")==0){
             if(spec.Name is "dashboard" or "reports" or "audit" or "backups" or "appointments") state.Data=await api.Get(ctx,"/"+spec.Name+ctx.Request.QueryStringForApi());
             else if(spec.Name is "parishioners" or "records" or "requests" or "users"){
@@ -147,6 +165,8 @@ namespace ParishFrontend {
             using var request=new HttpRequestMessage(new HttpMethod(method),"/api"+path);
             if(ctx.Request.Cookies.TryGetValue("parish_session",out var token)&&token.Length==64)
                 request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);
+            if(ctx.Request.Cookies.TryGetValue("parish_step",out var ticket)&&ticket.Length==64)
+                request.Headers.TryAddWithoutValidation("X-Parish-Step",ticket);
             if(body is not null) request.Content=JsonContent.Create(body);
             return await client.SendAsync(request,ctx.RequestAborted);
         }
@@ -159,6 +179,18 @@ namespace ParishFrontend {
         public static async Task<string> Error(HttpResponseMessage response){
             try{using var doc=JsonDocument.Parse(await response.Content.ReadAsStreamAsync());return doc.RootElement.S("error");}
             catch(JsonException){return "The parish office could not complete this action.";}
+        }
+        public static void ApplyCookies(HttpContext ctx,HttpResponseMessage reply,bool hosted){
+            Write("X-Parish-Session","parish_session",null);
+            Write("X-Parish-Step","parish_step",TimeSpan.FromMinutes(5));
+            void Write(string header,string cookie,TimeSpan? maxAge){
+                if(!reply.Headers.TryGetValues(header,out var values)) return;
+                var value=values.SingleOrDefault()??"";
+                var options=new CookieOptions{HttpOnly=true,Secure=hosted||ctx.Request.IsHttps,SameSite=SameSiteMode.Strict,
+                    Path="/",IsEssential=true,MaxAge=maxAge};
+                if(value.Length==0) ctx.Response.Cookies.Delete(cookie,options);
+                else ctx.Response.Cookies.Append(cookie,value,options);
+            }
         }
     }
     public sealed class ParishApiException(string message):Exception(message);
@@ -174,6 +206,7 @@ namespace ParishFrontend {
         public string Csrf=>csrf;
         public bool Hosted=>hosted;
         public JsonElement User,Data,Detail,Options;
+        public string SignInStage = "";
         public string? Error;
         public string Q(string key)=>query[key].ToString();
         public bool IsAdmin=>User.S("role")=="Administrator";
