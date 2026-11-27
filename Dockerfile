@@ -1,7 +1,7 @@
 FROM maven:3.9-eclipse-temurin-21 AS backend
 WORKDIR /build
-COPY pom.xml Parish.java Passkeys.java ./
-RUN mvn -B -DskipTests package
+COPY pom.xml maven-mirror.xml Parish.java Passkeys.java ./
+RUN mvn -B -s maven-mirror.xml -DskipTests package || mvn -B -DskipTests package
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS frontend
 WORKDIR /build
