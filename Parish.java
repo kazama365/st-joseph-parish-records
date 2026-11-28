@@ -23,13 +23,14 @@ public final class Parish {
     static final List<String> STATES = List.of("Pending","Processing","Ready","Released");
     static final String ADMIN = "Administrator", STAFF = "Parish Staff";
     static final int FILE_LIMIT = 2 * 1024 * 1024, TOTAL_LIMIT = 20 * 1024 * 1024;
-    static final String[] DOMAIN = {"parishioners","records","requests","certificates","request_verifications","record_files","priest_slots","appointments"};
+    static final String[] DOMAIN = {"parishioners","records","requests","certificates","request_verifications","record_files","priest_slots","appointments","visitor_appointments"};
     final Path folder, database, backup;
     final Connection db;
     final Hosted hosted;
     final Passkeys passkeys;
     final String demoPassword;
     record Reply(Object data, String token, String ticket) {}
+    record VisitorReply(String token) {}
     record FileBytes(byte[] bytes,String type,String name,boolean inline) {}
     record User(long id,String name,String email,String role,int mustReset) {}
     static final class Problem extends RuntimeException {
@@ -548,7 +549,7 @@ public final class Parish {
 
     Object appointments(String method,long id,String action,Map<String,Object> body,User user) throws Exception {
         if(method.equals("GET") && id==0) return rows(
-            "SELECT s.*,a.id AS booking,a.requester,a.purpose FROM priest_slots s LEFT JOIN appointments a ON a.slot=s.id AND a.cancelled IS NULL WHERE s.ends>? ORDER BY s.starts,s.priest",
+            "SELECT s.*,COALESCE(a.id,b.id) AS booking,COALESCE(a.requester,v.name) AS requester,COALESCE(a.purpose,b.purpose) AS purpose,CASE WHEN b.id IS NULL THEN 'staff' ELSE 'visitor' END AS booking_source FROM priest_slots s LEFT JOIN appointments a ON a.slot=s.id AND a.cancelled IS NULL LEFT JOIN visitor_appointments b ON b.slot=s.id AND b.cancelled IS NULL LEFT JOIN visitor_accounts v ON v.id=b.visitor WHERE s.ends>? ORDER BY s.starts,s.priest",
             LocalDateTime.now(MANILA).toString().substring(0,16));
         if(method.equals("POST") && id==0) {
             admin(user);
@@ -566,7 +567,7 @@ public final class Parish {
         var slot=require(row("SELECT * FROM priest_slots WHERE id=?",id),"Appointment slot not found.");
         if(method.equals("POST") && action.equals("book")) return atomic(()->{
             if(!LocalDateTime.parse(str(slot,"starts")).isAfter(LocalDateTime.now(MANILA))) throw fail(409,"This slot has already started.");
-            if(row("SELECT id FROM appointments WHERE slot=? AND cancelled IS NULL",id)!=null) throw fail(409,"This slot is already booked.");
+            if(slotBooked(id)) throw fail(409,"This slot is already booked.");
             long key=insert("INSERT INTO appointments(slot,requester,purpose,booked_at,staff) VALUES(?,?,?,?,?)",id,
                 text(body,"requester","Requester",true,160),text(body,"purpose","Purpose",true,240),now(),user.id);
             audit(user,"Booked appointment","Appointment slot #"+id,id);
@@ -574,12 +575,67 @@ public final class Parish {
         });
         if(method.equals("POST") && action.equals("cancel")) return atomic(()->{
             long booking=num(body.get("booking"));
-            if(run("UPDATE appointments SET cancelled=? WHERE id=? AND slot=? AND cancelled IS NULL",now(),booking,id)==0)
+            String table=str(body,"source").equals("visitor")?"visitor_appointments":"appointments";
+            if(run("UPDATE "+table+" SET cancelled=? WHERE id=? AND slot=? AND cancelled IS NULL",now(),booking,id)==0)
                 throw fail(409,"This booking is no longer active.");
             audit(user,"Cancelled appointment","Appointment slot #"+id,id);
             return object("id",id);
         });
         throw fail(404,"Appointment action not found.");
+    }
+    boolean slotBooked(long id) throws SQLException {
+        return row("SELECT 1 FROM appointments WHERE slot=? AND cancelled IS NULL UNION ALL SELECT 1 FROM visitor_appointments WHERE slot=? AND cancelled IS NULL LIMIT 1",id,id)!=null;
+    }
+    Object visitorRoute(String method,String path,Map<String,Object> body,String token) throws Exception {
+        long now=System.currentTimeMillis();
+        String digest=token!=null && token.matches("[a-f0-9]{64}")?hex(sha(token)):null;
+        var visitor=digest==null?null:row("SELECT v.id,v.name FROM visitor_accounts v JOIN visitor_sessions s ON s.visitor=v.id WHERE s.token=? AND s.seen>?",digest,now-1800000);
+        if(method.equals("POST") && path.equals("/visitor/signup")){
+            String mail=email(body), name=text(body,"name","Full name",true,160), pass=password(body);
+            if(!pass.equals(str(body,"confirm"))) throw fail(400,"The passwords do not match.");
+            run("INSERT INTO visitor_accounts(name,email,password,created) VALUES(?,?,?,?)",name,mail,passwordHash(pass),Parish.now());
+            return object("created",true);
+        }
+        if(method.equals("POST") && path.equals("/visitor/login")){
+            var account=row("SELECT id,password FROM visitor_accounts WHERE email=?",email(body));
+            if(account==null || !checkPassword(str(body,"password"),str(account,"password"))) throw fail(401,"Check your email and password.");
+            return atomic(()->{
+                String result=hex(random(32));
+                run("DELETE FROM visitor_sessions WHERE seen<? OR token=?",now-1800000,digest);
+                run("INSERT INTO visitor_sessions VALUES(?,?,?)",hex(sha(result)),account.get("id"),now);
+                return new VisitorReply(result);
+            });
+        }
+        if(method.equals("POST") && path.equals("/visitor/logout")){
+            if(digest!=null) run("DELETE FROM visitor_sessions WHERE token=?",digest);
+            return new VisitorReply("");
+        }
+        if(method.equals("GET") && path.equals("/visitor/me")) return visitor;
+        if(visitor==null) throw fail(401,"Sign in as a parishioner to continue.");
+        run("UPDATE visitor_sessions SET seen=? WHERE token=? AND seen<?",now,digest,now-60000);
+        long visitorId=num(visitor.get("id"));
+        if(method.equals("GET") && path.equals("/visitor/appointments")){
+            String start=LocalDateTime.now(MANILA).format(java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss"));
+            return object("available",rows("SELECT id,priest,starts,ends FROM priest_slots s WHERE starts>? AND NOT EXISTS (SELECT 1 FROM appointments a WHERE a.slot=s.id AND a.cancelled IS NULL) AND NOT EXISTS (SELECT 1 FROM visitor_appointments a WHERE a.slot=s.id AND a.cancelled IS NULL) ORDER BY starts,priest",start),
+                "bookings",rows("SELECT a.id,a.purpose,a.cancelled,s.priest,s.starts,s.ends FROM visitor_appointments a JOIN priest_slots s ON s.id=a.slot WHERE a.visitor=? ORDER BY s.starts DESC",visitorId));
+        }
+        if(method.equals("POST") && path.equals("/visitor/book")) return atomic(()->{
+            long slot=num(body.get("slot"));
+            var schedule=require(row("SELECT starts FROM priest_slots WHERE id=?",slot),"Appointment slot not found.");
+            if(!LocalDateTime.parse(str(schedule,"starts")).isAfter(LocalDateTime.now(MANILA))) throw fail(409,"That time has already passed.");
+            if(slotBooked(slot)) throw fail(409,"That slot is already booked. Choose another available time.");
+            long booking=insert("INSERT INTO visitor_appointments(slot,visitor,purpose,booked_at) VALUES(?,?,?,?)",slot,visitorId,
+                text(body,"purpose","Appointment purpose",true,240),Parish.now());
+            return object("id",booking);
+        });
+        if(method.equals("POST") && path.equals("/visitor/cancel")) return atomic(()->{
+            long booking=num(body.get("booking"));
+            var appointment=require(row("SELECT s.starts FROM visitor_appointments a JOIN priest_slots s ON s.id=a.slot WHERE a.id=? AND a.visitor=? AND a.cancelled IS NULL",booking,visitorId),"Active booking not found.");
+            if(!LocalDateTime.parse(str(appointment,"starts")).isAfter(LocalDateTime.now(MANILA))) throw fail(409,"This appointment has already started.");
+            run("UPDATE visitor_appointments SET cancelled=? WHERE id=? AND visitor=?",Parish.now(),booking,visitorId);
+            return object("id",booking);
+        });
+        throw fail(404,"Parishioner page not found.");
     }
     static String slotTime(Map<String,Object> body,String key){
         try{
@@ -667,10 +723,11 @@ public final class Parish {
                 var authorization=exchange.getRequestHeaders().getFirst("Authorization");
                 String token=authorization!=null && authorization.startsWith("Bearer ")?authorization.substring(7):null;
                 String ticket=exchange.getRequestHeaders().getFirst("X-Parish-Step");
+                String visitorToken=exchange.getRequestHeaders().getFirst("X-Parish-Visitor");
                 Object result;
                 synchronized(this){
                     long before=count("SELECT total_changes() n");
-                    User user=session(token);
+                    User user=path.startsWith("/visitor/")?null:session(token);
                     Map<String,Object> body=Map.of();
                     if(!method.equals("GET")){
                         boolean upload=method.equals("POST") && path.matches("/records/[0-9]+/files");
@@ -683,7 +740,7 @@ public final class Parish {
                         if(body==null) throw fail(400,"Send a JSON object.");
                     }
                     Problem problem=null;
-                    try{result=route(method,path,query(exchange.getRequestURI().getRawQuery()),body,user,token,ticket);}
+                    try{result=path.startsWith("/visitor/")?visitorRoute(method,path,body,visitorToken):route(method,path,query(exchange.getRequestURI().getRawQuery()),body,user,token,ticket);}
                     catch(Problem raised){problem=raised;result=null;}
                     if(hosted!=null && before!=count("SELECT total_changes() n") && !path.equals("/backups")){
                         try{save(false);}catch(Exception error){
@@ -698,6 +755,9 @@ public final class Parish {
                     if(reply.token!=null) exchange.getResponseHeaders().set("X-Parish-Session",reply.token);
                     if(reply.ticket!=null) exchange.getResponseHeaders().set("X-Parish-Step",reply.ticket);
                     sendJson(exchange,200,reply.data);
+                }else if(result instanceof VisitorReply reply){
+                    exchange.getResponseHeaders().set("X-Parish-Visitor",reply.token);
+                    sendJson(exchange,200,null);
                 }else if(result instanceof FileBytes file){
                     String name=URLEncoder.encode(file.name,StandardCharsets.UTF_8).replace("+","%20");
                     exchange.getResponseHeaders().set("Content-Disposition",(file.inline?"inline":"attachment")+"; filename*=UTF-8''"+name);

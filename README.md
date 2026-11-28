@@ -33,3 +33,7 @@ Open http://localhost:4310/. Select the local staff or administrator demo and fo
 The Docker image runs both applications in the existing service. The Java API binds to loopback. The C# application serves the browser and proxies authenticated data and document requests. Retain the existing Render environment values for `DATABASE_URL`, `PARISH_SNAPSHOT_KEY`, and `PARISH_DEMO_PASSWORD` during migration. The new backend opens the same encrypted checkpoint format and adds the new tables at startup.
 
 The hosted sign-in accounts are `admin@parish.test` and `staff@parish.test`. Find the initial password in the Render service’s Environment settings. The seeded demo accounts are pre-approved for enrollment. Staff created through the application require a separate ID review. After a staff member loses access to their passkey, an administrator can reset their temporary password and revoke the old passkey. Complete a fresh ID review before they re-enroll. Use fictional records and watermarked sample PDFs in this demo.
+
+## Parishioner portal
+
+Open **Parishioner sign in** or **Sign up** from the staff sign-in page. Parishioners create a separate account with an email and password, sign in, choose a published appointment slot, and see or cancel their own bookings. Bookings reserve the same slots that the staff portal uses. Parishioner accounts have no access to staff screens, other guests’ bookings, or parish records.

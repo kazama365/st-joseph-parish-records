@@ -1,0 +1,97 @@
+@using static ParishFrontend.ViewHelpers
+@{
+    var signedIn=State.Account.ValueKind==JsonValueKind.Object;
+}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Parishioner Appointments · St. Joseph Cathedral Parish</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="/browser-auth.js" defer></script>
+</head>
+<body>
+@if(!signedIn){
+  <main class="auth">
+    <section class="auth-identity"><span class="mark" aria-hidden="true">✝</span><p>Alaminos City, Pangasinan</p><h1>St. Joseph Cathedral Parish</h1></section>
+    <section class="auth-panel"><article class="stack">
+      <h2>@(State.Signup?"Create a parishioner account":"Parishioner sign in")</h2>
+      <p class="muted">View the priest’s available times and book a parish appointment.</p>
+      @if(State.Error is not null){<p class="error" role="alert">@State.Error</p>}
+      @if(State.Created && !State.Signup){<p class="notice" role="status">Account created. Sign in to book an appointment.</p>}
+      <form class="stack" method="post" action="/parishioner/action">
+        <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
+        <input type="hidden" name="operation" value="@(State.Signup?"signup":"login")" />
+        @if(State.Signup){<label>Full name<input name="name" autocomplete="name" maxlength="160" value="@State.V("name")" required /></label>}
+        <label>Email address<input name="email" type="email" autocomplete="username" maxlength="160" value="@State.V("email")" required /></label>
+        <PasswordField Autocomplete="@(State.Signup?"new-password":"current-password")" NewPassword="@State.Signup"/>
+        @if(State.Signup){
+          <PasswordField Name="confirm" Label="Confirm password" Autocomplete="new-password" NewPassword="true"/>
+          <p class="hint">Use at least 8 characters with an uppercase letter, a number, and a special character.</p>
+        }
+        <button class="btn">@(State.Signup?"Sign up":"Sign in")</button>
+      </form>
+      <div class="footer-note row between">
+        @if(State.Signup){<a href="/parishioner">Already have an account? Sign in</a>}else{<a href="/parishioner?mode=signup">New here? Sign up</a>}
+        <a href="/">Staff portal</a>
+      </div>
+    </article></section>
+  </main>
+}else{
+  <header class="topbar"><div><strong>St. Joseph Cathedral Parish</strong><p class="hint">Parishioner portal</p></div>
+    <form method="post" action="/parishioner/action">
+      <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
+      <button name="operation" value="logout" class="btn alt">Sign out</button>
+    </form>
+  </header>
+  <main class="content visitor-content">
+    <header class="page-head"><h1>Parish Appointments</h1><p class="muted">Welcome, @State.Account.S("name"). All times are in Philippine time.</p></header>
+    @if(State.Error is not null){<p class="error card banner-error" role="alert">@State.Error</p>}
+    <div class="visitor-grid">
+      <section class="card stack"><h2>Available times</h2>
+        @if(!State.Appointments.Child("available").Items().Any()){<p class="hint">There are no available slots right now. Check back for the next schedule.</p>}
+        @foreach(var slot in State.Appointments.Child("available").Items()){
+          <article class="slot-item stack">
+            <div><h3>@slot.S("priest")</h3><p>@Slot(slot.S("starts")) to @Slot(slot.S("ends"))</p></div>
+            <details open="@(State.V("slot")==slot.S("id"))"><summary>Book this slot</summary>
+              <form method="post" action="/parishioner/action" class="stack">
+                <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
+                <input type="hidden" name="slot" value="@slot.S("id")" />
+                <label>Appointment purpose<input name="purpose" maxlength="240" value="@(State.V("slot")==slot.S("id")?State.V("purpose"):"")" required /></label>
+                <p class="hint">A short reason is enough. Keep confidential details out of this field.</p>
+                <div><button name="operation" value="book" class="btn">Confirm booking</button></div>
+              </form>
+            </details>
+          </article>
+        }
+      </section>
+      <section class="card stack"><h2>My bookings</h2>
+        @if(!State.Appointments.Child("bookings").Items().Any()){<p class="hint">You have no bookings yet.</p>}
+        @foreach(var booking in State.Appointments.Child("bookings").Items()){
+          var cancelled=booking.S("cancelled")!="";
+          <article class="slot-item stack">
+            <div class="row between"><h3>@booking.S("priest")</h3><span class="badge @(cancelled?"Released":"Ready")">@(cancelled?"Cancelled":Upcoming(booking)?"Booked":"Past appointment")</span></div>
+            <p>@Slot(booking.S("starts")) to @Slot(booking.S("ends"))</p><p class="hint">@booking.S("purpose")</p>
+            @if(!cancelled && Upcoming(booking)){
+              <details><summary>Cancel booking</summary>
+                <form method="post" action="/parishioner/action">
+                  <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
+                  <input type="hidden" name="booking" value="@booking.S("id")" />
+                  <button name="operation" value="cancel" class="btn alt danger">Confirm cancellation</button>
+                </form>
+              </details>
+            }
+          </article>
+        }
+      </section>
+    </div>
+  </main>
+}
+</body>
+</html>
+@code{
+    [Parameter, EditorRequired] public VisitorView State {get;set;}=default!;
+    static bool Upcoming(JsonElement booking)=>DateTime.TryParse(booking.S("starts"),out var time)
+        && time>DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).DateTime;
+}

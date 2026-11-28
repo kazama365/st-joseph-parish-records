@@ -57,6 +57,11 @@
               <button class="btn alt" name="op" value="demo-admin">Use administrator demo</button>
             </form>
           } else { <p class="hint">Classroom demo. Use fictional information only.</p> }
+          @if(!reset && !passkey){
+            <div class="stack"><div><strong>Booking a parish appointment?</strong><p class="hint">Use the parishioner portal to see available times and book a visit.</p></div>
+              <div class="row"><a class="btn alt" href="/parishioner">Parishioner sign in</a><a class="btn alt" href="/parishioner?mode=signup">Sign up</a></div>
+            </div>
+          }
         </div>
       </article></section>
     </main>
@@ -78,7 +83,7 @@
             <form method="post" action="/action"><FormFields State="State" Operation="logout"/><button class="text-btn">Sign out</button></form>
           </nav></details>
           <strong>St. Joseph Cathedral Parish</strong>
-        </div><span class="role">@State.User.S("role")</span></header>
+        </div><div class="row"><a class="btn alt" href="/parishioner">Parishioner portal</a><span class="role">@State.User.S("role")</span></div></header>
         <main class="content">
           @if (State.Error is not null) { <p role="alert" class="card error banner-error">@State.Error</p> }
           @switch(page) {
@@ -275,7 +280,7 @@
                       <span class="badge @(booked?"Released":"Ready")">@(booked?"Booked":"Available")</span></div>
                     @if(booked){
                       <p class="hint">@slot.S("requester") · @slot.S("purpose")</p>
-                      <details><summary>Cancel booking</summary><form method="post" action="/action"><FormFields State="State" Id="@slot.Int("id")" Operation="appointment-cancel"/><input name="booking" type="hidden" value="@slot.S("booking")"/><button class="btn alt danger">Confirm cancellation</button></form></details>
+                      <details><summary>Cancel booking</summary><form method="post" action="/action"><FormFields State="State" Id="@slot.Int("id")" Operation="appointment-cancel"/><input name="booking" type="hidden" value="@slot.S("booking")"/><input name="source" type="hidden" value="@slot.S("booking_source")"/><button class="btn alt danger">Confirm cancellation</button></form></details>
                     }else{
                       <details open="@(id==slot.Int("id"))"><summary>Book this slot</summary><form class="stack" method="post" action="/action">
                         <FormFields State="State" Id="@slot.Int("id")" Operation="appointment-book"/>

@@ -43,6 +43,26 @@ app.MapGet("/healthz", async (HttpContext ctx, ParishApi api) => {
 });
 app.MapGet("/", async Task<IResult> (HttpContext ctx, ParishApi api, IAntiforgery forms) =>
     await Page(ctx,api,forms,hosted,ViewSpec.FromQuery(ctx.Request.Query)));
+app.MapGet("/parishioner", async Task<IResult> (HttpContext ctx, ParishApi api, IAntiforgery forms) =>
+    await VisitorPage(ctx,api,forms,ctx.Request.Query["mode"]=="signup",
+        ctx.Request.Query["notice"]=="slot-unavailable"?"That slot is no longer available. Choose another time.":null));
+app.MapPost("/parishioner/action", async Task<IResult> (HttpContext ctx, ParishApi api, IAntiforgery forms) => {
+    try { await forms.ValidateRequestAsync(ctx); }
+    catch(AntiforgeryValidationException) { return Results.BadRequest("The page expired. Refresh it and try again."); }
+    var form=await ctx.Request.ReadFormAsync();
+    string operation=form["operation"].ToString();
+    if(operation is not ("signup" or "login" or "logout" or "book" or "cancel")) return Results.BadRequest("Choose a valid action.");
+    string[] fields=["name","email","password","confirm","slot","purpose","booking"];
+    var body=fields.Where(form.ContainsKey).ToDictionary(key=>key,key=>form[key].ToString());
+    try {
+        using var reply=await api.Send(ctx,"/visitor/"+operation,"POST",body);
+        if(operation=="book" && reply.StatusCode==System.Net.HttpStatusCode.Conflict)
+            return Results.Redirect("/parishioner?notice=slot-unavailable");
+        if(!reply.IsSuccessStatusCode) return await VisitorPage(ctx,api,forms,operation=="signup",await ParishApi.Error(reply),form);
+        ParishApi.ApplyCookies(ctx,reply,hosted);
+        return Results.Redirect(operation=="signup"?"/parishioner?created=1":"/parishioner");
+    }catch(HttpRequestException){return await VisitorPage(ctx,api,forms,operation=="signup","The parish service could not be reached.",form);}
+});
 app.MapGet("/documents/{kind}/{id:long}/{file:long?}", async Task<IResult> (HttpContext ctx, ParishApi api,string kind,long id,long? file) => {
     string? path = kind switch { "certificate" when file is null => $"/requests/{id}/pdf", "record" when file>0 => $"/records/{id}/files/{file}", _ => null };
     if (path is null) return Results.NotFound();
@@ -136,6 +156,16 @@ app.MapPost("/action", async Task<IResult> (HttpContext ctx, ParishApi api, IAnt
 });
 app.Run();
 
+static async Task<IResult> VisitorPage(HttpContext ctx,ParishApi api,IAntiforgery forms,bool signup,string? error=null,IFormCollection? values=null){
+    var state=new VisitorView(forms.GetAndStoreTokens(ctx).RequestToken??"",signup,ctx.Request.Query["created"]=="1",values){Error=error};
+    try{
+        state.Account=await api.Get(ctx,"/visitor/me");
+        if(state.Account.ValueKind==JsonValueKind.Object) state.Appointments=await api.Get(ctx,"/visitor/appointments");
+    }catch(ParishApiException e){state.Error??=e.Message;}
+    catch(HttpRequestException){state.Error??="The parish service could not be reached.";}
+    return new RazorComponentResult<VisitorPortal>(new {State=state});
+}
+
 static async Task<IResult> Page(HttpContext ctx,ParishApi api,IAntiforgery forms,bool hosted,ViewSpec spec,string? error=null,IFormCollection? values=null){
     var state=new ParishView(spec,forms.GetAndStoreTokens(ctx).RequestToken??"",hosted,values,ctx.Request.Query){Error=error};
     try{
@@ -167,6 +197,8 @@ namespace ParishFrontend {
                 request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",token);
             if(ctx.Request.Cookies.TryGetValue("parish_step",out var ticket)&&ticket.Length==64)
                 request.Headers.TryAddWithoutValidation("X-Parish-Step",ticket);
+            if(path.StartsWith("/visitor/",StringComparison.Ordinal) && ctx.Request.Cookies.TryGetValue("parish_visitor",out var visitor)&&visitor.Length==64)
+                request.Headers.TryAddWithoutValidation("X-Parish-Visitor",visitor);
             if(body is not null) request.Content=JsonContent.Create(body);
             return await client.SendAsync(request,ctx.RequestAborted);
         }
@@ -183,6 +215,7 @@ namespace ParishFrontend {
         public static void ApplyCookies(HttpContext ctx,HttpResponseMessage reply,bool hosted){
             Write("X-Parish-Session","parish_session",null);
             Write("X-Parish-Step","parish_step",TimeSpan.FromMinutes(5));
+            Write("X-Parish-Visitor","parish_visitor",null);
             void Write(string header,string cookie,TimeSpan? maxAge){
                 if(!reply.Headers.TryGetValues(header,out var values)) return;
                 var value=values.SingleOrDefault()??"";
@@ -194,6 +227,14 @@ namespace ParishFrontend {
         }
     }
     public sealed class ParishApiException(string message):Exception(message);
+    public sealed class VisitorView(string csrf,bool signup,bool created,IFormCollection? values){
+        public string Csrf=>csrf;
+        public bool Signup=>signup;
+        public bool Created=>created;
+        public JsonElement Account,Appointments;
+        public string? Error;
+        public string V(string key)=>values?[key].ToString()??"";
+    }
     public record ViewSpec(string Name,long Id=0,bool Edit=false){
         static readonly string[] Valid=["dashboard","parishioners","records","requests","appointments","reports","users","audit","backups"];
         public static ViewSpec FromQuery(IQueryCollection query)=> Parse(query["p"],query["id"],query["edit"]);
