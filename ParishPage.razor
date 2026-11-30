@@ -58,8 +58,8 @@
             </form>
           } else { <p class="hint">Classroom demo. Use fictional information only.</p> }
           @if(!reset && !passkey){
-            <div class="stack"><div><strong>Booking a parish appointment?</strong><p class="hint">Use the parishioner portal to see available times and book a visit.</p></div>
-              <div class="row"><a class="btn alt" href="/parishioner">Parishioner sign in</a><a class="btn alt" href="/parishioner?mode=signup">Sign up</a></div>
+            <div class="stack"><div><strong>User account</strong><p class="hint">Book a parish appointment or request a document.</p></div>
+              <div class="row"><a class="btn alt" href="/parishioner">User sign in</a><a class="btn alt" href="/parishioner?mode=signup">Sign up</a></div>
             </div>
           }
         </div>
@@ -83,7 +83,7 @@
             <form method="post" action="/action"><FormFields State="State" Operation="logout"/><button class="text-btn">Sign out</button></form>
           </nav></details>
           <strong>St. Joseph Cathedral Parish</strong>
-        </div><div class="row"><a class="btn alt" href="/parishioner">Parishioner portal</a><span class="role">@State.User.S("role")</span></div></header>
+        </div><div class="row"><a class="btn alt" href="/parishioner">User portal</a><span class="role">@State.User.S("role")</span></div></header>
         <main class="content">
           @if (State.Error is not null) { <p role="alert" class="card error banner-error">@State.Error</p> }
           @switch(page) {
@@ -212,6 +212,7 @@
                   <dl>
                     <div><dt>Requester</dt><dd>@request.S("requester")</dd></div><div><dt>Name on record</dt><dd>@request.S("subject")</dd></div>
                     <div><dt>Certificate type</dt><dd>@request.S("type")</dd></div><div><dt>Received</dt><dd>@Date(request.S("received"))</dd></div>
+                    @if(request.Int("from_portal")==1){<div><dt>Submitted through</dt><dd>User portal</dd></div>}
                     <div><dt>Linked record</dt><dd>@(record.ValueKind==JsonValueKind.Object?record.S("name")+" · "+Date(record.S("date")):"Awaiting verification")</dd></div>
                     <div><dt>Certificate number</dt><dd>@(isIssued?request.S("number"):"—")</dd></div>
                   </dl>

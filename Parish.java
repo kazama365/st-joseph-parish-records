@@ -23,7 +23,7 @@ public final class Parish {
     static final List<String> STATES = List.of("Pending","Processing","Ready","Released");
     static final String ADMIN = "Administrator", STAFF = "Parish Staff";
     static final int FILE_LIMIT = 2 * 1024 * 1024, TOTAL_LIMIT = 20 * 1024 * 1024;
-    static final String[] DOMAIN = {"parishioners","records","requests","certificates","request_verifications","record_files","priest_slots","appointments","visitor_appointments"};
+    static final String[] DOMAIN = {"parishioners","records","requests","certificates","request_verifications","record_files","priest_slots","appointments","visitor_appointments","visitor_requests"};
     final Path folder, database, backup;
     final Connection db;
     final Hosted hosted;
@@ -154,13 +154,23 @@ public final class Parish {
         finally{db.setAutoCommit(true);}
     }
     void audit(User user,String action,String target,long entity) throws SQLException {
-        run("INSERT INTO audit(at,actor,action,target,entity) VALUES(?,?,?,?,?)",now(),user.name,action,target,entity==0?null:entity);
+        audit(user.name,action,target,entity);
+    }
+    void audit(String actor,String action,String target,long entity) throws SQLException {
+        run("INSERT INTO audit(at,actor,action,target,entity) VALUES(?,?,?,?,?)",now(),actor,action,target,entity==0?null:entity);
     }
     Map<String,Object> record(long id) throws SQLException {
         return row("SELECT r.*,p.name,p.birth FROM records r JOIN parishioners p ON p.id=r.person WHERE r.id=?",id);
     }
     Map<String,Object> request(long id) throws SQLException {
-        return row("SELECT r.*,c.number,c.issued FROM requests r LEFT JOIN certificates c ON c.request=r.id WHERE r.id=?",id);
+        return row("SELECT r.*,c.number,c.issued,EXISTS(SELECT 1 FROM visitor_requests v WHERE v.request=r.id) AS from_portal FROM requests r LEFT JOIN certificates c ON c.request=r.id WHERE r.id=?",id);
+    }
+    Map<String,Object> receiveRequest(Map<String,Object> body,String requester,String notes,String actor) throws SQLException {
+        String ref="REQ-"+hex(random(6)).toUpperCase(Locale.ROOT);
+        long key=insert("INSERT INTO requests(ref,requester,subject,type,received,notes) VALUES(?,?,?,?,?,?)",ref,
+            requester,text(body,"subject","Name on record",true,160),type(body),day(),notes);
+        audit(actor,"Received request",ref,key);
+        return object("id",key,"ref",ref);
     }
     User user(Map<String,Object> row) {
         return new User(num(row.get("id")),str(row,"name"),str(row,"email"),str(row,"role"),(int)num(row.get("must_reset")));
@@ -343,13 +353,7 @@ public final class Parish {
         if(section.equals("requests")){
             if(id==0 && method.equals("GET")) return rows("SELECT * FROM requests ORDER BY id DESC").stream()
                 .filter(r->matches(r,"type",type)&&matches(r,"status",status)&&inRange(str(r,"received"),from,to)&&find(r,search,"ref","requester","subject")).toList();
-            if(id==0 && method.equals("POST")) return atomic(()->{
-                String ref="REQ-"+hex(random(6)).toUpperCase(Locale.ROOT);
-                long key=insert("INSERT INTO requests(ref,requester,subject,type,received,notes) VALUES(?,?,?,?,?,?)",ref,
-                    text(body,"requester","Requester",true,160),text(body,"subject","Name on record",true,160),type(body),day(),text(body,"notes","Notes",false,600));
-                audit(user,"Received request",ref,key);
-                return object("id",key,"ref",ref);
-            });
+            if(id==0 && method.equals("POST")) return atomic(()->receiveRequest(body,text(body,"requester","Requester",true,160),text(body,"notes","Notes",false,600),user.name));
             var request=require(request(id),"Request not found.");
             long linked=num(request.get("record"));
             String ref=str(request,"ref"), current=str(request,"status");
@@ -614,6 +618,13 @@ public final class Parish {
         if(visitor==null) throw fail(401,"Sign in as a parishioner to continue.");
         run("UPDATE visitor_sessions SET seen=? WHERE token=? AND seen<?",now,digest,now-60000);
         long visitorId=num(visitor.get("id"));
+        if(method.equals("GET") && path.equals("/visitor/requests"))
+            return rows("SELECT r.ref,r.subject,r.type,r.received,r.status FROM visitor_requests v JOIN requests r ON r.id=v.request WHERE v.visitor=? ORDER BY r.id DESC",visitorId);
+        if(method.equals("POST") && path.equals("/visitor/requests")) return atomic(()->{
+            var request=receiveRequest(body,str(visitor,"name"),"","User portal");
+            run("INSERT INTO visitor_requests(request,visitor) VALUES(?,?)",request.get("id"),visitorId);
+            return object("ref",request.get("ref"));
+        });
         if(method.equals("GET") && path.equals("/visitor/appointments")){
             String start=LocalDateTime.now(MANILA).format(java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss"));
             return object("available",rows("SELECT id,priest,starts,ends FROM priest_slots s WHERE starts>? AND NOT EXISTS (SELECT 1 FROM appointments a WHERE a.slot=s.id AND a.cancelled IS NULL) AND NOT EXISTS (SELECT 1 FROM visitor_appointments a WHERE a.slot=s.id AND a.cancelled IS NULL) ORDER BY starts,priest",start),

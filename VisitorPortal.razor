@@ -1,13 +1,15 @@
 @using static ParishFrontend.ViewHelpers
 @{
     var signedIn=State.Account.ValueKind==JsonValueKind.Object;
+    var signin=State.Documents?"/parishioner?section=documents":"/parishioner";
+    var signup=State.Documents?"/parishioner?mode=signup&section=documents":"/parishioner?mode=signup";
 }
 <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Parishioner Appointments · St. Joseph Cathedral Parish</title>
+  <title>User Portal · St. Joseph Cathedral Parish</title>
   <link rel="stylesheet" href="/styles.css" />
   <script src="/browser-auth.js" defer></script>
 </head>
@@ -16,13 +18,14 @@
   <main class="auth">
     <section class="auth-identity"><span class="mark" aria-hidden="true">✝</span><p>Alaminos City, Pangasinan</p><h1>St. Joseph Cathedral Parish</h1></section>
     <section class="auth-panel"><article class="stack">
-      <h2>@(State.Signup?"Create a parishioner account":"Parishioner sign in")</h2>
-      <p class="muted">View the priest’s available times and book a parish appointment.</p>
+      <h2>@(State.Signup?"Create a user account":"User sign in")</h2>
+      <p class="muted">Book a parish appointment or request a document.</p>
       @if(State.Error is not null){<p class="error" role="alert">@State.Error</p>}
-      @if(State.Created && !State.Signup){<p class="notice" role="status">Account created. Sign in to book an appointment.</p>}
+      @if(State.Created && !State.Signup){<p class="notice" role="status">Account created. Sign in to continue.</p>}
       <form class="stack" method="post" action="/parishioner/action">
         <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
         <input type="hidden" name="operation" value="@(State.Signup?"signup":"login")" />
+        @if(State.Documents){<input type="hidden" name="section" value="documents" />}
         @if(State.Signup){<label>Full name<input name="name" autocomplete="name" maxlength="160" value="@State.V("name")" required /></label>}
         <label>Email address<input name="email" type="email" autocomplete="username" maxlength="160" value="@State.V("email")" required /></label>
         <PasswordField Autocomplete="@(State.Signup?"new-password":"current-password")" NewPassword="@State.Signup"/>
@@ -33,25 +36,58 @@
         <button class="btn">@(State.Signup?"Sign up":"Sign in")</button>
       </form>
       <div class="footer-note row between">
-        @if(State.Signup){<a href="/parishioner">Already have an account? Sign in</a>}else{<a href="/parishioner?mode=signup">New here? Sign up</a>}
+        @if(State.Signup){<a href="@signin">Already have an account? Sign in</a>}else{<a href="@signup">New here? Sign up</a>}
         <a href="/">Staff portal</a>
       </div>
     </article></section>
   </main>
 }else{
-  <header class="topbar"><div><strong>St. Joseph Cathedral Parish</strong><p class="hint">Parishioner portal</p></div>
+  <header class="topbar"><div><strong>St. Joseph Cathedral Parish</strong><p class="hint">User portal</p></div>
     <form method="post" action="/parishioner/action">
       <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
       <button name="operation" value="logout" class="btn alt">Sign out</button>
     </form>
   </header>
   <main class="content visitor-content">
-    <header class="page-head"><h1>Parish Appointments</h1><p class="muted">Welcome, @State.Account.S("name"). All times are in Philippine time.</p></header>
+    <header class="page-head"><h1>@(State.Documents?"Document Requests":"Parish Appointments")</h1><p class="muted">Welcome, @State.Account.S("name").</p></header>
+    <nav class="row visitor-nav" aria-label="User dashboard">
+      <a class="btn @(!State.Documents?"":"alt")" aria-current="@(!State.Documents?"page":null)" href="/parishioner">Appointments</a>
+      <a class="btn @(State.Documents?"":"alt")" aria-current="@(State.Documents?"page":null)" href="/parishioner?section=documents">Document Requests</a>
+    </nav>
     @if(State.Error is not null){<p class="error card banner-error" role="alert">@State.Error</p>}
+    @if(State.Documents){
+      @if(State.Submitted){<p class="notice banner-error" role="status">Request submitted. Track its status under My requests.</p>}
+      <div class="visitor-grid">
+        <section class="card stack"><h2>Request a document</h2>
+          <aside class="notice confidential-warning" aria-label="Confidential document warning"><strong>Confidential documents</strong>
+            <p>The parish office will verify your identity and authorization before releasing a document. Bring the required ID and any proof of authorization when requested. Keep ID numbers and copies out of this form.</p>
+          </aside>
+          <form method="post" action="/parishioner/action" class="stack">
+            <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
+            <label>Document type<select name="type" required><option value="">Choose a document type</option>
+              @foreach(var kind in CertificateTypes){<option value="@kind" selected="@(State.V("type")==kind)">@kind certificate</option>}
+            </select></label>
+            <label>Full name on the parish record<input name="subject" maxlength="160" value="@State.V("subject")" required /></label>
+            <div><button class="btn" name="operation" value="requests">Submit request</button></div>
+          </form>
+        </section>
+        <section class="card stack"><h2>My requests</h2>
+          @if(!State.Data.Items().Any()){<p class="hint">You have no document requests yet.</p>}
+          @foreach(var request in State.Data.Items()){
+            <article class="slot-item stack">
+              <div class="row between"><h3>@(request.S("type")+" certificate")</h3><span class="badge @request.S("status")">@(request.S("status")=="Ready"?"Ready for pickup":request.S("status"))</span></div>
+              <p>@request.S("subject")</p><p class="hint">Reference @request.S("ref") · @Date(request.S("received"))</p>
+              @if(request.S("status")=="Ready"){<p class="hint">Bring your ID and this reference number to the parish office. Representatives should bring proof of authorization.</p>}
+            </article>
+          }
+        </section>
+      </div>
+    }else{
+    <p class="hint visitor-time">All appointment times are in Philippine time.</p>
     <div class="visitor-grid">
       <section class="card stack"><h2>Available times</h2>
-        @if(!State.Appointments.Child("available").Items().Any()){<p class="hint">There are no available slots right now. Check back for the next schedule.</p>}
-        @foreach(var slot in State.Appointments.Child("available").Items()){
+        @if(!State.Data.Child("available").Items().Any()){<p class="hint">There are no available slots right now. Check back for the next schedule.</p>}
+        @foreach(var slot in State.Data.Child("available").Items()){
           <article class="slot-item stack">
             <div><h3>@slot.S("priest")</h3><p>@Slot(slot.S("starts")) to @Slot(slot.S("ends"))</p></div>
             <details open="@(State.V("slot")==slot.S("id"))"><summary>Book this slot</summary>
@@ -67,8 +103,8 @@
         }
       </section>
       <section class="card stack"><h2>My bookings</h2>
-        @if(!State.Appointments.Child("bookings").Items().Any()){<p class="hint">You have no bookings yet.</p>}
-        @foreach(var booking in State.Appointments.Child("bookings").Items()){
+        @if(!State.Data.Child("bookings").Items().Any()){<p class="hint">You have no bookings yet.</p>}
+        @foreach(var booking in State.Data.Child("bookings").Items()){
           var cancelled=booking.S("cancelled")!="";
           <article class="slot-item stack">
             <div class="row between"><h3>@booking.S("priest")</h3><span class="badge @(cancelled?"Released":"Ready")">@(cancelled?"Cancelled":Upcoming(booking)?"Booked":"Past appointment")</span></div>
@@ -86,12 +122,14 @@
         }
       </section>
     </div>
+    }
   </main>
 }
 </body>
 </html>
 @code{
     [Parameter, EditorRequired] public VisitorView State {get;set;}=default!;
+    static readonly string[] CertificateTypes=["Baptism","Confirmation","Marriage","Death"];
     static bool Upcoming(JsonElement booking)=>DateTime.TryParse(booking.S("starts"),out var time)
         && time>DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8)).DateTime;
 }

@@ -24,4 +24,6 @@ CREATE TABLE IF NOT EXISTS visitor_sessions(token TEXT PRIMARY KEY,visitor INTEG
 CREATE TABLE IF NOT EXISTS visitor_appointments(id INTEGER PRIMARY KEY,slot INTEGER NOT NULL REFERENCES priest_slots(id),visitor INTEGER NOT NULL REFERENCES visitor_accounts(id),purpose TEXT NOT NULL,booked_at TEXT NOT NULL,cancelled TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS active_visitor_appointment_per_slot ON visitor_appointments(slot) WHERE cancelled IS NULL;
 CREATE INDEX IF NOT EXISTS visitor_appointments_owner ON visitor_appointments(visitor);
+CREATE TABLE IF NOT EXISTS visitor_requests(request INTEGER PRIMARY KEY REFERENCES requests(id),visitor INTEGER NOT NULL REFERENCES visitor_accounts(id));
+CREATE INDEX IF NOT EXISTS visitor_requests_owner ON visitor_requests(visitor,request);
 CREATE TABLE IF NOT EXISTS staff_passkey_handles(user_id INTEGER PRIMARY KEY REFERENCES users(id),handle TEXT NOT NULL UNIQUE);
