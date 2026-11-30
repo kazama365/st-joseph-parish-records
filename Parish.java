@@ -28,9 +28,10 @@ public final class Parish {
     final Connection db;
     final Hosted hosted;
     final Passkeys passkeys;
+    final Passkeys visitorPasskeys;
     final String demoPassword;
     record Reply(Object data, String token, String ticket) {}
-    record VisitorReply(String token) {}
+    record VisitorReply(String token,String ticket) {}
     record FileBytes(byte[] bytes,String type,String name,boolean inline) {}
     record User(long id,String name,String email,String role,int mustReset) {}
     static final class Problem extends RuntimeException {
@@ -56,7 +57,8 @@ public final class Parish {
         exec("PRAGMA busy_timeout=3000");
         String schema = Files.readString(Path.of(env("PARISH_SCHEMA","schema.sql"))).replace("\uFEFF","");
         for(String statement:schema.split(";")) if(!statement.isBlank()) exec(statement);
-        passkeys=new Passkeys(this);
+        passkeys=new Passkeys(this,false);
+        visitorPasskeys=new Passkeys(this,true);
         seed();
         if(hosted!=null && hosted.revision==0) save(false);
     }
@@ -464,6 +466,22 @@ public final class Parish {
                 return object("id",id);
             });
         }
+        if(path.equals("/user-verification")){
+            admin(user);
+            if(method.equals("GET")) return rows("SELECT v.email,v.name,v.reviewed_at,v.expires,v.claimed_at,u.name AS reviewer FROM visitor_id_checks v JOIN users u ON u.id=v.reviewer ORDER BY v.reviewed_at DESC LIMIT 100");
+            if(method.equals("POST")) return atomic(()->{
+                if(!yes(body,"idChecked")) throw fail(400,"Confirm that you checked the user’s original photo ID.");
+                String mail=email(body), name=text(body,"name","Full name",true,160);
+                if(row("SELECT 1 FROM visitor_id_checks WHERE email=? AND claimed_at IS NOT NULL",mail)!=null)
+                    throw fail(409,"This user already completed account setup.");
+                String code=hex(random(12)).toUpperCase(Locale.ROOT), reviewed=now();
+                long expires=System.currentTimeMillis()+Duration.ofHours(48).toMillis();
+                run("INSERT INTO visitor_id_checks(email,name,reviewer,reviewed_at,code_hash,expires) VALUES(?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET name=excluded.name,reviewer=excluded.reviewer,reviewed_at=excluded.reviewed_at,code_hash=excluded.code_hash,expires=excluded.expires",
+                    mail,name,user.id,reviewed,hex(sha(code)),expires);
+                audit(user,"Verified user ID and issued setup code",mail,0);
+                return object("code",code,"email",mail);
+            });
+        }
         if(section.equals("appointments")) return appointments(method,id,action,body,user);
         if(path.equals("/audit") && method.equals("GET")){
             admin(user);
@@ -590,29 +608,48 @@ public final class Parish {
     boolean slotBooked(long id) throws SQLException {
         return row("SELECT 1 FROM appointments WHERE slot=? AND cancelled IS NULL UNION ALL SELECT 1 FROM visitor_appointments WHERE slot=? AND cancelled IS NULL LIMIT 1",id,id)!=null;
     }
-    Object visitorRoute(String method,String path,Map<String,Object> body,String token) throws Exception {
+    VisitorReply openVerifiedVisitorSession(long visitor) throws Exception {
+        String token=hex(random(32)), digest=hex(sha(token));
+        long timestamp=System.currentTimeMillis();
+        run("DELETE FROM visitor_sessions WHERE seen<?",timestamp-1800000);
+        run("INSERT INTO visitor_sessions VALUES(?,?,?)",digest,visitor,timestamp);
+        run("INSERT INTO visitor_session_passkeys VALUES(?)",digest);
+        return new VisitorReply(token,"");
+    }
+    Object visitorRoute(String method,String path,Map<String,Object> body,String token,String ticket) throws Exception {
+        if(path.startsWith("/visitor/passkey/")) return visitorPasskeys.route(method,path.substring("/visitor".length()),body,ticket);
         long now=System.currentTimeMillis();
         String digest=token!=null && token.matches("[a-f0-9]{64}")?hex(sha(token)):null;
-        var visitor=digest==null?null:row("SELECT v.id,v.name FROM visitor_accounts v JOIN visitor_sessions s ON s.visitor=v.id WHERE s.token=? AND s.seen>?",digest,now-1800000);
-        if(method.equals("POST") && path.equals("/visitor/signup")){
-            String mail=email(body), name=text(body,"name","Full name",true,160), pass=password(body);
+        var visitor=digest==null?null:row("SELECT v.id,v.name FROM visitor_accounts v JOIN visitor_sessions s ON s.visitor=v.id JOIN visitor_session_passkeys p ON p.token=s.token WHERE s.token=? AND s.seen>?",digest,now-1800000);
+        if(method.equals("POST") && path.equals("/visitor/signup")) return atomic(()->{
+            String mail=email(body), pass=password(body);
             if(!pass.equals(str(body,"confirm"))) throw fail(400,"The passwords do not match.");
-            run("INSERT INTO visitor_accounts(name,email,password,created) VALUES(?,?,?,?)",name,mail,passwordHash(pass),Parish.now());
+            String code=str(body,"setupCode").strip().toUpperCase(Locale.ROOT);
+            if(!code.matches("[0-9A-F]{24}")) throw fail(403,"Enter the verified setup code from the parish office.");
+            var approved=row("SELECT name FROM visitor_id_checks WHERE email=? AND code_hash=? AND expires>? AND claimed_at IS NULL",mail,hex(sha(code)),now);
+            if(approved==null) throw fail(403,"The setup code is invalid, expired, or already used.");
+            var existing=row("SELECT id,password FROM visitor_accounts WHERE email=?",mail);
+            if(existing==null) run("INSERT INTO visitor_accounts(name,email,password,created) VALUES(?,?,?,?)",str(approved,"name"),mail,passwordHash(pass),Parish.now());
+            else if(!checkPassword(pass,str(existing,"password")))
+                throw fail(400,"If you already have a User Account, enter its existing password.");
+            run("UPDATE visitor_id_checks SET claimed_at=?,code_hash=NULL WHERE email=?",Parish.now(),mail);
+            audit("User portal","Completed verified user account setup",mail,0);
             return object("created",true);
-        }
+        });
         if(method.equals("POST") && path.equals("/visitor/login")){
             var account=row("SELECT id,password FROM visitor_accounts WHERE email=?",email(body));
             if(account==null || !checkPassword(str(body,"password"),str(account,"password"))) throw fail(401,"Check your email and password.");
+            if(row("SELECT 1 FROM visitor_id_checks WHERE email=? AND claimed_at IS NOT NULL",email(body))==null)
+                throw fail(403,"Complete ID verification and account setup before signing in.");
             return atomic(()->{
-                String result=hex(random(32));
-                run("DELETE FROM visitor_sessions WHERE seen<? OR token=?",now-1800000,digest);
-                run("INSERT INTO visitor_sessions VALUES(?,?,?)",hex(sha(result)),account.get("id"),now);
-                return new VisitorReply(result);
+                if(digest!=null) run("DELETE FROM visitor_sessions WHERE token=?",digest);
+                return new VisitorReply("",visitorPasskeys.start(num(account.get("id"))));
             });
         }
         if(method.equals("POST") && path.equals("/visitor/logout")){
             if(digest!=null) run("DELETE FROM visitor_sessions WHERE token=?",digest);
-            return new VisitorReply("");
+            visitorPasskeys.clear(ticket);
+            return new VisitorReply("","");
         }
         if(method.equals("GET") && path.equals("/visitor/me")) return visitor;
         if(visitor==null) throw fail(401,"Sign in as a parishioner to continue.");
@@ -735,6 +772,7 @@ public final class Parish {
                 String token=authorization!=null && authorization.startsWith("Bearer ")?authorization.substring(7):null;
                 String ticket=exchange.getRequestHeaders().getFirst("X-Parish-Step");
                 String visitorToken=exchange.getRequestHeaders().getFirst("X-Parish-Visitor");
+                String visitorTicket=exchange.getRequestHeaders().getFirst("X-Parish-Visitor-Step");
                 Object result;
                 synchronized(this){
                     long before=count("SELECT total_changes() n");
@@ -751,7 +789,7 @@ public final class Parish {
                         if(body==null) throw fail(400,"Send a JSON object.");
                     }
                     Problem problem=null;
-                    try{result=path.startsWith("/visitor/")?visitorRoute(method,path,body,visitorToken):route(method,path,query(exchange.getRequestURI().getRawQuery()),body,user,token,ticket);}
+                    try{result=path.startsWith("/visitor/")?visitorRoute(method,path,body,visitorToken,visitorTicket):route(method,path,query(exchange.getRequestURI().getRawQuery()),body,user,token,ticket);}
                     catch(Problem raised){problem=raised;result=null;}
                     if(hosted!=null && before!=count("SELECT total_changes() n") && !path.equals("/backups")){
                         try{save(false);}catch(Exception error){
@@ -767,7 +805,8 @@ public final class Parish {
                     if(reply.ticket!=null) exchange.getResponseHeaders().set("X-Parish-Step",reply.ticket);
                     sendJson(exchange,200,reply.data);
                 }else if(result instanceof VisitorReply reply){
-                    exchange.getResponseHeaders().set("X-Parish-Visitor",reply.token);
+                    if(reply.token!=null) exchange.getResponseHeaders().set("X-Parish-Visitor",reply.token);
+                    if(reply.ticket!=null) exchange.getResponseHeaders().set("X-Parish-Visitor-Step",reply.ticket);
                     sendJson(exchange,200,null);
                 }else if(result instanceof FileBytes file){
                     String name=URLEncoder.encode(file.name,StandardCharsets.UTF_8).replace("+","%20");

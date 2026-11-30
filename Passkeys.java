@@ -9,6 +9,8 @@ import java.util.*;
 final class Passkeys implements CredentialRepository {
     static final long TICKET_LIFETIME = Duration.ofMinutes(5).toMillis();
     private final Parish app;
+    private final boolean visitor;
+    private final String accounts, credentials, handles;
     private final RelyingParty relyingParty;
     private final Map<String,Challenge> tickets = new LinkedHashMap<>();
 
@@ -19,8 +21,13 @@ final class Passkeys implements CredentialRepository {
         Challenge(long user,long expires) { this.user=user; this.expires=expires; }
     }
 
-    Passkeys(Parish app) {
+    Passkeys(Parish app,boolean visitor) {
         this.app=app;
+        this.visitor=visitor;
+        accounts=visitor?"visitor_accounts":"users";
+        String prefix=visitor?"visitor":"staff";
+        credentials=prefix+"_passkeys";
+        handles=prefix+"_passkey_handles";
         String origin=Parish.env("PARISH_WEBAUTHN_ORIGIN",Parish.env("RENDER_EXTERNAL_URL","http://localhost:"+Parish.env("PORT","4310")));
         URI uri=URI.create(origin);
         if(uri.getHost()==null || (!"https".equals(uri.getScheme()) && !("http".equals(uri.getScheme()) && "localhost".equals(uri.getHost()))))
@@ -53,15 +60,23 @@ final class Passkeys implements CredentialRepository {
 
     private Map<String,Object> account(Challenge challenge) throws SQLException {
         if(challenge==null) return null;
+        if(visitor)
+            return app.row("SELECT a.id,a.name,a.email FROM visitor_accounts a JOIN visitor_id_checks v ON v.email=a.email WHERE a.id=? AND v.claimed_at IS NOT NULL",challenge.user);
         var account=app.row("SELECT * FROM users WHERE id=? AND active=1",challenge.user);
         return account!=null && app.identityAllowed(account)?account:null;
     }
 
     private String stage(Map<String,Object> account) throws SQLException {
         if(Parish.num(account.get("must_reset"))==1) return "password";
-        return app.row("SELECT 1 FROM staff_passkeys WHERE user_id=? LIMIT 1",account.get("id"))==null?"register":"assert";
+        return app.row("SELECT 1 FROM "+credentials+" WHERE user_id=? LIMIT 1",account.get("id"))==null?"register":"assert";
     }
 
+    private Object verified(Parish.User user) throws Exception {
+        return visitor?app.openVerifiedVisitorSession(user.id()):app.openVerifiedSession(user);
+    }
+    private void audit(Parish.User user,String action) throws SQLException {
+        app.audit(user,action,visitor?"User sign-in":"Staff sign-in",user.id());
+    }
     Object route(String method,String path,Map<String,Object> body,String ticket) throws Exception {
         var pending=challenge(ticket);
         var account=account(pending);
@@ -69,7 +84,7 @@ final class Passkeys implements CredentialRepository {
             return account==null?null:Parish.object("stage",stage(account));
         if(path.equals("/passkey/cancel") && method.equals("POST")){
             clear(ticket);
-            return new Parish.Reply(null,null,"");
+            return visitor?new Parish.VisitorReply(null,""):new Parish.Reply(null,null,"");
         }
         if(account==null) throw Parish.fail(401,"The sign-in step expired. Enter your password again.");
         var user=app.user(account);
@@ -89,7 +104,7 @@ final class Passkeys implements CredentialRepository {
         if(stage.equals("password")) throw Parish.fail(403,"Change your temporary password first.");
         if(path.equals("/passkey/options") && method.equals("POST")){
             if(stage.equals("register")){
-                app.run("INSERT OR IGNORE INTO staff_passkey_handles(user_id,handle) VALUES(?,?)",user.id(),new ByteArray(Parish.random(32)).getBase64Url());
+                app.run("INSERT OR IGNORE INTO "+handles+"(user_id,handle) VALUES(?,?)",user.id(),new ByteArray(Parish.random(32)).getBase64Url());
                 var handle=getUserHandleForUsername(user.email()).orElseThrow();
                 var registration=relyingParty.startRegistration(StartRegistrationOptions.builder()
                     .user(UserIdentity.builder().name(user.email()).displayName(user.name()).id(handle).build())
@@ -117,11 +132,11 @@ final class Passkeys implements CredentialRepository {
                     var response=PublicKeyCredential.parseRegistrationResponseJson(json);
                     var result=relyingParty.finishRegistration(FinishRegistrationOptions.builder().request(registration).response(response).build());
                     return app.atomic(()->{
-                        app.run("INSERT INTO staff_passkeys VALUES(?,?,?,?,?)",result.getKeyId().getId().getBase64Url(),user.id(),
+                        app.run("INSERT INTO "+credentials+" VALUES(?,?,?,?,?)",result.getKeyId().getId().getBase64Url(),user.id(),
                             result.getPublicKeyCose().getBase64Url(),result.getSignatureCount(),Parish.now());
-                        app.audit(user,"Enrolled a device passkey","Staff sign-in",user.id());
+                        audit(user,"Enrolled a device passkey");
                         clear(ticket);
-                        return app.openVerifiedSession(user);
+                        return verified(user);
                     });
                 }
                 if(stage.equals("assert") && started instanceof AssertionRequest assertion){
@@ -129,13 +144,13 @@ final class Passkeys implements CredentialRepository {
                     var result=relyingParty.finishAssertion(FinishAssertionOptions.builder().request(assertion).response(response).build());
                     if(!result.isSuccess() || !user.email().equals(result.getUsername())) throw Parish.fail(403,"The device passkey did not verify this account.");
                     return app.atomic(()->{
-                        app.run("UPDATE staff_passkeys SET sign_count=? WHERE user_id=? AND credential=?",result.getSignatureCount(),user.id(),response.getId().getBase64Url());
+                        app.run("UPDATE "+credentials+" SET sign_count=? WHERE user_id=? AND credential=?",result.getSignatureCount(),user.id(),response.getId().getBase64Url());
                         clear(ticket);
-                        return app.openVerifiedSession(user);
+                        return verified(user);
                     });
                 }
             }catch(RegistrationFailedException | AssertionFailedException | java.io.IOException | IllegalArgumentException error){
-                app.audit(user,"Device passkey check failed","Staff sign-in",user.id());
+                audit(user,"Device passkey check failed");
                 throw Parish.fail(403,"The device could not verify this passkey. Start a new check and try again.");
             }
             throw Parish.fail(409,"Restart the passkey check.");
@@ -153,16 +168,16 @@ final class Passkeys implements CredentialRepository {
     }
     @Override public Set<PublicKeyCredentialDescriptor> getCredentialIdsForUsername(String username){
         var credentials=new HashSet<PublicKeyCredentialDescriptor>();
-        for(var row:lookupRows("SELECT k.credential FROM staff_passkeys k JOIN users u ON u.id=k.user_id WHERE u.email=?",username))
+        for(var row:lookupRows("SELECT k.credential FROM "+this.credentials+" k JOIN "+accounts+" u ON u.id=k.user_id WHERE u.email=?",username))
             credentials.add(PublicKeyCredentialDescriptor.builder().id(bytes(row,"credential")).build());
         return credentials;
     }
     @Override public Optional<ByteArray> getUserHandleForUsername(String username){
-        return lookupRows("SELECT h.handle FROM staff_passkey_handles h JOIN users u ON u.id=h.user_id WHERE u.email=?",username)
+        return lookupRows("SELECT h.handle FROM "+handles+" h JOIN "+accounts+" u ON u.id=h.user_id WHERE u.email=?",username)
             .stream().findFirst().map(row->bytes(row,"handle"));
     }
     @Override public Optional<String> getUsernameForUserHandle(ByteArray handle){
-        return lookupRows("SELECT u.email FROM staff_passkey_handles h JOIN users u ON u.id=h.user_id WHERE h.handle=?",handle.getBase64Url())
+        return lookupRows("SELECT u.email FROM "+handles+" h JOIN "+accounts+" u ON u.id=h.user_id WHERE h.handle=?",handle.getBase64Url())
             .stream().findFirst().map(row->Parish.str(row,"email"));
     }
     @Override public Optional<RegisteredCredential> lookup(ByteArray credentialId,ByteArray userHandle){
@@ -170,7 +185,7 @@ final class Passkeys implements CredentialRepository {
     }
     @Override public Set<RegisteredCredential> lookupAll(ByteArray credentialId){
         var result=new HashSet<RegisteredCredential>();
-        for(var row:lookupRows("SELECT k.*,h.handle FROM staff_passkeys k JOIN staff_passkey_handles h ON h.user_id=k.user_id WHERE k.credential=?",credentialId.getBase64Url()))
+        for(var row:lookupRows("SELECT k.*,h.handle FROM "+credentials+" k JOIN "+handles+" h ON h.user_id=k.user_id WHERE k.credential=?",credentialId.getBase64Url()))
             result.add(RegisteredCredential.builder().credentialId(credentialId).userHandle(bytes(row,"handle")).publicKeyCose(bytes(row,"public_key"))
                 .signatureCount(Parish.num(row.get("sign_count"))).build());
         return result;

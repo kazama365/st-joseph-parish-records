@@ -1,6 +1,8 @@
 @using static ParishFrontend.ViewHelpers
 @{
     var signedIn=State.Account.ValueKind==JsonValueKind.Object;
+    var passkey=State.SignInStage is "register" or "assert";
+    var enrolling=State.SignInStage=="register";
     var signin=State.Documents?"/parishioner?section=documents":"/parishioner";
     var signup=State.Documents?"/parishioner?mode=signup&section=documents":"/parishioner?mode=signup";
 }
@@ -18,16 +20,30 @@
   <main class="auth">
     <section class="auth-identity"><span class="mark" aria-hidden="true">✝</span><p>Alaminos City, Pangasinan</p><h1>St. Joseph Cathedral Parish</h1></section>
     <section class="auth-panel"><article class="stack">
-      <h2>@(State.Signup?"Create a user account":"User sign in")</h2>
-      <p class="muted">Book a parish appointment or request a document.</p>
+      <h2>@(enrolling?"Set up your device passkey":passkey?"Verify with your device":State.Signup?"Create a verified user account":"User sign in")</h2>
+      <p class="muted">@(passkey?"Follow your device’s Face ID, fingerprint, or screen-lock prompt. Biometric data stays on your device.":"Book a parish appointment or request a document.")</p>
       @if(State.Error is not null){<p class="error" role="alert">@State.Error</p>}
-      @if(State.Created && !State.Signup){<p class="notice" role="status">Account created. Sign in to continue.</p>}
+      @if(State.Created && !State.Signup && !passkey){<p class="notice" role="status">Account setup complete. Sign in to set up your device passkey.</p>}
+      @if(passkey){
+        <div class="stack passkey-stage">
+          <button type="button" class="btn" data-passkey-step="@State.SignInStage" data-csrf="@State.Csrf" data-passkey-endpoint="/parishioner/passkey" data-passkey-return="@signin">@(enrolling?"Create device passkey":"Continue with passkey")</button>
+          <p id="passkey-status" class="hint" role="status" aria-live="polite"></p>
+        </div>
+        <form method="post" action="/parishioner/action">
+          <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
+          @if(State.Documents){<input type="hidden" name="section" value="documents" />}
+          <button name="operation" value="cancel-sign-in" class="btn alt">Cancel sign-in</button>
+        </form>
+      }else{
+      @if(State.Signup){
+        <aside class="notice"><strong>ID verification first</strong><p>Show your valid photo ID in person at the parish office. After the admin checks it, use the setup code they give you below. Existing users enter their current password.</p></aside>
+      }
       <form class="stack" method="post" action="/parishioner/action">
         <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
         <input type="hidden" name="operation" value="@(State.Signup?"signup":"login")" />
         @if(State.Documents){<input type="hidden" name="section" value="documents" />}
-        @if(State.Signup){<label>Full name<input name="name" autocomplete="name" maxlength="160" value="@State.V("name")" required /></label>}
         <label>Email address<input name="email" type="email" autocomplete="username" maxlength="160" value="@State.V("email")" required /></label>
+        @if(State.Signup){<label>Verified setup code<input name="setupCode" autocomplete="one-time-code" maxlength="24" autocapitalize="characters" spellcheck="false" required /></label>}
         <PasswordField Autocomplete="@(State.Signup?"new-password":"current-password")" NewPassword="@State.Signup"/>
         @if(State.Signup){
           <PasswordField Name="confirm" Label="Confirm password" Autocomplete="new-password" NewPassword="true"/>
@@ -36,9 +52,10 @@
         <button class="btn">@(State.Signup?"Sign up":"Sign in")</button>
       </form>
       <div class="footer-note row between">
-        @if(State.Signup){<a href="@signin">Already have an account? Sign in</a>}else{<a href="@signup">New here? Sign up</a>}
+        @if(State.Signup){<a href="@signin">Completed setup? Sign in</a>}else{<a href="@signup">Sign up or verify an existing account</a>}
         <a href="/">Staff portal</a>
       </div>
+      }
     </article></section>
   </main>
 }else{

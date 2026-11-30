@@ -357,6 +357,32 @@
                 </tbody></table></div></section>
               }
               break;
+            case "user-verification" when State.IsAdmin:
+              <header class="page-head"><h1>User Verification</h1><p class="muted">Check an original photo ID in person before issuing a one-time account setup code.</p></header>
+              @if(State.IssuedSetupCode.S("code")!=""){
+                <section class="card stack banner-error" aria-label="One-time setup code">
+                  <h2>One-time setup code</h2><p>Give this code directly to the verified person. It expires after 48 hours and is shown here once.</p>
+                  <p><strong>@State.IssuedSetupCode.S("email")</strong></p><p><code class="setup-code">@State.IssuedSetupCode.S("code")</code></p>
+                </section>
+              }
+              <section class="card stack">
+                <form class="stack" method="post" action="/action">
+                  <FormFields State="State" Operation="user-id-verify"/><h2>Verify a user</h2>
+                  <div class="fields"><label>Full name on ID<input name="name" value="@State.V("name")" maxlength="160" required /></label>
+                    <label>Account email<input name="email" type="email" value="@State.V("email")" maxlength="160" required /></label></div>
+                  <label class="row"><input class="check" type="checkbox" name="idChecked" value="true" required /> I checked the original photo ID and confirmed it belongs to this person.</label>
+                  <div><button class="btn">Issue setup code</button></div>
+                </form>
+                <h2>Recent ID checks</h2>
+                @if(!State.Data.Items().Any()){<p class="hint">No ID checks recorded yet.</p>}
+                else{<div class="table-scroll" tabindex="0"><table><thead><tr><th>Full name</th><th>Email</th><th>Verified by</th><th>Verified at</th><th>Setup</th></tr></thead><tbody>
+                @foreach(var item in State.Data.Items()){
+                  <tr><td>@item.S("name")</td><td>@item.S("email")</td><td>@item.S("reviewer")</td><td>@When(item.S("reviewed_at"))</td>
+                  <td>@(item.S("claimed_at")!=""?"Completed":item.Int("expires")<DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()?"Code expired":"Code issued")</td></tr>
+                }
+                </tbody></table></div>}
+              </section>
+              break;
             case "audit" when State.IsAdmin:
               <header class="page-head"><h1>Audit Log</h1><p class="muted">Record access, account activity, verifications, and document actions.</p></header>
               <section class="card">@Filter(page,false,false,false)@History(State.Data,true)</section>
@@ -390,7 +416,7 @@
     readonly (string Key,string Name,string Icon,bool Admin)[] Pages=[
         ("dashboard","Dashboard","⌂",false),("parishioners","Parishioners","♙",false),("records","Sacramental Records","▤",false),
         ("requests","Certificate Requests","▣",false),("appointments","Appointments","◷",false),("reports","Reports","▥",false),
-        ("users","Users","♧",true),("audit","Audit Log","≡",true),("backups","Backups","▱",true)];
+        ("users","Users","♧",true),("user-verification","User Verification","✓",true),("audit","Audit Log","≡",true),("backups","Backups","▱",true)];
     readonly (string Label,string Key,string Link)[] Metrics=[
         ("Total parishioners","parishioners","/?p=parishioners"),("Sacramental records","records","/?p=records"),
         ("Pending requests","pending","/?p=requests&status=Pending"),("Ready for pickup","ready","/?p=requests&status=Ready")];

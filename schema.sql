@@ -26,4 +26,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS active_visitor_appointment_per_slot ON visitor
 CREATE INDEX IF NOT EXISTS visitor_appointments_owner ON visitor_appointments(visitor);
 CREATE TABLE IF NOT EXISTS visitor_requests(request INTEGER PRIMARY KEY REFERENCES requests(id),visitor INTEGER NOT NULL REFERENCES visitor_accounts(id));
 CREATE INDEX IF NOT EXISTS visitor_requests_owner ON visitor_requests(visitor,request);
+CREATE TABLE IF NOT EXISTS visitor_id_checks(email TEXT PRIMARY KEY,name TEXT NOT NULL,reviewer INTEGER NOT NULL REFERENCES users(id),reviewed_at TEXT NOT NULL,code_hash TEXT,expires INTEGER NOT NULL,claimed_at TEXT);
+CREATE TABLE IF NOT EXISTS visitor_session_passkeys(token TEXT PRIMARY KEY REFERENCES visitor_sessions(token) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS visitor_passkeys(credential TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES visitor_accounts(id),public_key TEXT NOT NULL,sign_count INTEGER NOT NULL,created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS visitor_passkeys_by_user ON visitor_passkeys(user_id);
+CREATE TABLE IF NOT EXISTS visitor_passkey_handles(user_id INTEGER PRIMARY KEY REFERENCES visitor_accounts(id),handle TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS staff_passkey_handles(user_id INTEGER PRIMARY KEY REFERENCES users(id),handle TEXT NOT NULL UNIQUE);

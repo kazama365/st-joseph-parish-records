@@ -14,7 +14,8 @@ const passkeyButton = document.querySelector('[data-passkey-step]');
 if (passkeyButton) {
   const feedback = document.querySelector('#passkey-status');
   async function post(step, payload) {
-    const response = await fetch('/passkey/' + step, {
+    const endpoint = passkeyButton.dataset.passkeyEndpoint || '/passkey';
+    const response = await fetch(endpoint + '/' + step, {
       method: 'POST',
       credentials: 'same-origin',
       headers: {
@@ -44,7 +45,7 @@ if (passkeyButton) {
       const credential = register ? await navigator.credentials.create(request) : await navigator.credentials.get(request);
       if (!credential) throw Error('No passkey was returned by the device.');
       await post('complete', credential.toJSON());
-      window.location.assign('/');
+      window.location.assign(passkeyButton.dataset.passkeyReturn || '/');
     } catch (error) {
       feedback.textContent = error.name === 'NotAllowedError'
         ? 'The device check was cancelled or timed out. Try again.'

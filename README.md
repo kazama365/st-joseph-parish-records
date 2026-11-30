@@ -36,4 +36,8 @@ The hosted sign-in accounts are `admin@parish.test` and `staff@parish.test`. Fin
 
 ## User portal
 
-Open **User sign in** or **Sign up** from the staff sign-in page. Users sign in with an email and password, choose a published appointment slot, and see or cancel their own bookings. **Document Requests** lets them request a certificate and follow its status. Requests go to the staff queue for verification. The user portal shows each user their own appointments and request status.
+The user first brings an original photo ID to the parish office. In **User Verification**, an administrator records the confirmed name and email and gives the user a one-time setup code. The code expires after 48 hours. The system records who verified the user and when. It stores no ID number or copy.
+
+Open **Sign up** from the staff sign-in page and enter the verified email, setup code, and password. Existing users use their current password to complete the same ID verification process and keep their bookings and requests. On first sign-in, the user sets up a device passkey. Later sign-ins require the password and device passkey.
+
+Users can choose a published appointment slot, see or cancel their own bookings, and submit and track their own certificate requests under **Document Requests**. Staff verify a requester’s identity and authorization before releasing a document.

@@ -8,3 +8,4 @@ a.nav-item,.metric{text-decoration:none}.filter-actions{align-self:end}.banner-e
 .password .password-eye{min-width:46px;padding-inline:10px;flex:none}.password-eye .eye-closed,.password-eye[aria-pressed=true] .eye-open{display:none}.password-eye[aria-pressed=true] .eye-closed{display:block}.notice.confidential-warning{border-color:#a83f30;background:#fff3ec;color:#6f251a}.confidential-warning p{margin-top:4px}.confidential-warning strong{display:block}.passkey-stage{gap:14px}
 .visitor-content{max-width:1120px}.visitor-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;align-items:start}@media(max-width:760px){.visitor-grid{grid-template-columns:1fr}}
 .visitor-nav,.visitor-time{margin-bottom:16px}
+.setup-code{background:#f8f5ed;border:1px solid var(--line);border-radius:6px;padding:8px 10px;display:inline-block;font-size:1.1rem;overflow-wrap:anywhere;max-width:100%;user-select:all}

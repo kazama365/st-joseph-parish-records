@@ -52,12 +52,12 @@ app.MapPost("/parishioner/action", async Task<IResult> (HttpContext ctx, ParishA
     catch(AntiforgeryValidationException) { return Results.BadRequest("The page expired. Refresh it and try again."); }
     var form=await ctx.Request.ReadFormAsync();
     string operation=form["operation"].ToString();
-    if(operation is not ("signup" or "login" or "logout" or "book" or "cancel" or "requests")) return Results.BadRequest("Choose a valid action.");
+    if(operation is not ("signup" or "login" or "logout" or "book" or "cancel" or "requests" or "cancel-sign-in")) return Results.BadRequest("Choose a valid action.");
     bool documents=operation=="requests" || form["section"]=="documents";
-    string[] fields=["name","email","password","confirm","slot","purpose","booking","type","subject"];
+    string[] fields=["email","password","confirm","setupCode","slot","purpose","booking","type","subject"];
     var body=fields.Where(form.ContainsKey).ToDictionary(key=>key,key=>form[key].ToString());
     try {
-        using var reply=await api.Send(ctx,"/visitor/"+operation,"POST",body);
+        using var reply=await api.Send(ctx,operation=="cancel-sign-in"?"/visitor/passkey/cancel":"/visitor/"+operation,"POST",body);
         if(operation=="book" && reply.StatusCode==System.Net.HttpStatusCode.Conflict)
             return Results.Redirect("/parishioner?notice=slot-unavailable");
         if(!reply.IsSuccessStatusCode) return await VisitorPage(ctx,api,forms,operation=="signup",await ParishApi.Error(reply),form,documents);
@@ -78,15 +78,19 @@ app.MapGet("/documents/{kind}/{id:long}/{file:long?}", async Task<IResult> (Http
     if (reply.Content.Headers.ContentDisposition is { } disposition) ctx.Response.Headers.ContentDisposition = disposition.ToString();
     return Results.Bytes(await reply.Content.ReadAsByteArrayAsync(),reply.Content.Headers.ContentType?.MediaType);
 });
-app.MapPost("/passkey/{step}", async Task<IResult> (HttpContext ctx, ParishApi api, IAntiforgery forms, string step) => {
+app.MapPost("/passkey/{step}", (HttpContext ctx, ParishApi api, IAntiforgery forms, string step) =>
+    CompletePasskey(ctx,api,forms,step,hosted,false));
+app.MapPost("/parishioner/passkey/{step}", (HttpContext ctx, ParishApi api, IAntiforgery forms, string step) =>
+    CompletePasskey(ctx,api,forms,step,hosted,true));
+async Task<IResult> CompletePasskey(HttpContext ctx,ParishApi api,IAntiforgery forms,string step,bool secure,bool visitor) {
     if(step is not ("options" or "complete")) return Results.NotFound();
     if(ctx.Request.ContentLength > 24_000) return Results.StatusCode(413);
     try {
         await forms.ValidateRequestAsync(ctx);
         using var body = await JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken:ctx.RequestAborted);
         if(body.RootElement.ValueKind!=JsonValueKind.Object) return Results.BadRequest(new {error="Invalid passkey data."});
-        using var reply = await api.Send(ctx,"/passkey/"+step,"POST",body.RootElement);
-        ParishApi.ApplyCookies(ctx,reply,hosted);
+        using var reply = await api.Send(ctx,(visitor?"/visitor":"")+"/passkey/"+step,"POST",body.RootElement);
+        ParishApi.ApplyCookies(ctx,reply,secure);
         return Results.Text(await reply.Content.ReadAsStringAsync(),"application/json",statusCode:(int)reply.StatusCode);
     } catch(AntiforgeryValidationException) {
         return Results.BadRequest(new {error="Refresh the page and try again."});
@@ -95,7 +99,7 @@ app.MapPost("/passkey/{step}", async Task<IResult> (HttpContext ctx, ParishApi a
     } catch(HttpRequestException) {
         return Results.Json(new {error="The parish service could not be reached."},statusCode:503);
     }
-});
+}
 app.MapPost("/action", async Task<IResult> (HttpContext ctx, ParishApi api, IAntiforgery forms) => {
     try { await forms.ValidateRequestAsync(ctx); }
     catch (AntiforgeryValidationException) { return Results.BadRequest("The page expired. Refresh it and try again."); }
@@ -109,7 +113,7 @@ app.MapPost("/action", async Task<IResult> (HttpContext ctx, ParishApi api, IAnt
     var spec = ViewSpec.FromForm(form);
     var details = form.Where(pair=>!pair.Key.StartsWith("__",StringComparison.Ordinal))
         .ToDictionary(pair=>pair.Key,pair=>(object?)pair.Value.ToString());
-    foreach(var name in new[]{"similar","identityChecked","recordChecked","releaseConfirmed","staffIdChecked","confidentialityAcknowledged"}) details[name] = Get(name) == "true";
+    foreach(var name in new[]{"similar","identityChecked","recordChecked","releaseConfirmed","staffIdChecked","confidentialityAcknowledged","idChecked"}) details[name] = Get(name) == "true";
     (string path,string method,ViewSpec destination) = action switch {
         "login" or "demo-staff" or "demo-admin" => ("/login","POST",new ViewSpec("dashboard")),
         "logout" => ("/logout","POST",new ViewSpec("dashboard")),
@@ -127,6 +131,7 @@ app.MapPost("/action", async Task<IResult> (HttpContext ctx, ParishApi api, IAnt
         "verify" => ($"/requests/{id}/verify","POST",new ViewSpec("requests",id)),
         "staff-new" => ("/users","POST",new ViewSpec("users")),
         "staff-manage" => ($"/users/{id}","PUT",new ViewSpec("users",id)),
+        "user-id-verify" => ("/user-verification","POST",new ViewSpec("user-verification")),
         "snapshot" => ("/backups","POST",new ViewSpec("backups")),
         "restore" => ("/backups/restore","POST",new ViewSpec("backups")),
         "appointment-slot" => ("/appointments","POST",new ViewSpec("appointments")),
@@ -154,6 +159,10 @@ app.MapPost("/action", async Task<IResult> (HttpContext ctx, ParishApi api, IAnt
         using var reply=await api.Send(ctx,path,method,details);
         if(!reply.IsSuccessStatusCode) return await Page(ctx,api,forms,hosted,spec,await ParishApi.Error(reply),form);
         ParishApi.ApplyCookies(ctx,reply,hosted);
+        if(action=="user-id-verify"){
+            using var result=JsonDocument.Parse(await reply.Content.ReadAsStreamAsync());
+            return await Page(ctx,api,forms,hosted,destination,issuedSetupCode:result.RootElement.Clone());
+        }
         if(action is "person-new" or "record-new" or "request-new" or "staff-new"){
             using var result=JsonDocument.Parse(await reply.Content.ReadAsStreamAsync());
             destination=destination with {Id=result.RootElement.Int("id")};
@@ -169,19 +178,21 @@ static async Task<IResult> VisitorPage(HttpContext ctx,ParishApi api,IAntiforger
         state.Account=await api.Get(ctx,"/visitor/me");
         if(state.Account.ValueKind==JsonValueKind.Object)
             state.Data=await api.Get(ctx,documents?"/visitor/requests":"/visitor/appointments");
+        else if(ctx.Request.Cookies.ContainsKey("parish_visitor_step"))
+            state.SignInStage=(await api.Get(ctx,"/visitor/passkey/stage")).S("stage");
     }catch(ParishApiException e){state.Error??=e.Message;}
     catch(HttpRequestException){state.Error??="The parish service could not be reached.";}
     return new RazorComponentResult<VisitorPortal>(new {State=state});
 }
 
-static async Task<IResult> Page(HttpContext ctx,ParishApi api,IAntiforgery forms,bool hosted,ViewSpec spec,string? error=null,IFormCollection? values=null){
-    var state=new ParishView(spec,forms.GetAndStoreTokens(ctx).RequestToken??"",hosted,values,ctx.Request.Query){Error=error};
+static async Task<IResult> Page(HttpContext ctx,ParishApi api,IAntiforgery forms,bool hosted,ViewSpec spec,string? error=null,IFormCollection? values=null,JsonElement issuedSetupCode=default){
+    var state=new ParishView(spec,forms.GetAndStoreTokens(ctx).RequestToken??"",hosted,values,ctx.Request.Query){Error=error,IssuedSetupCode=issuedSetupCode};
     try{
         state.User=await api.Get(ctx,"/me");
         if(state.User.ValueKind!=JsonValueKind.Object && ctx.Request.Cookies.ContainsKey("parish_step"))
             state.SignInStage=(await api.Get(ctx,"/passkey/stage")).S("stage");
         if(state.User.ValueKind==JsonValueKind.Object && state.User.Int("mustReset")==0){
-            if(spec.Name is "dashboard" or "reports" or "audit" or "backups" or "appointments") state.Data=await api.Get(ctx,"/"+spec.Name+ctx.Request.QueryStringForApi());
+            if(spec.Name is "dashboard" or "reports" or "audit" or "backups" or "appointments" or "user-verification") state.Data=await api.Get(ctx,"/"+spec.Name+ctx.Request.QueryStringForApi());
             else if(spec.Name is "parishioners" or "records" or "requests" or "users"){
                 if(spec.Id>0 && spec.Name!="users") state.Detail=await api.Get(ctx,$"/{spec.Name}/{spec.Id}");
                 else state.Data=await api.Get(ctx,"/"+spec.Name+ctx.Request.QueryStringForApi());
@@ -207,6 +218,8 @@ namespace ParishFrontend {
                 request.Headers.TryAddWithoutValidation("X-Parish-Step",ticket);
             if(path.StartsWith("/visitor/",StringComparison.Ordinal) && ctx.Request.Cookies.TryGetValue("parish_visitor",out var visitor)&&visitor.Length==64)
                 request.Headers.TryAddWithoutValidation("X-Parish-Visitor",visitor);
+            if(path.StartsWith("/visitor/",StringComparison.Ordinal) && ctx.Request.Cookies.TryGetValue("parish_visitor_step",out var visitorStep)&&visitorStep.Length==64)
+                request.Headers.TryAddWithoutValidation("X-Parish-Visitor-Step",visitorStep);
             if(body is not null) request.Content=JsonContent.Create(body);
             return await client.SendAsync(request,ctx.RequestAborted);
         }
@@ -224,6 +237,7 @@ namespace ParishFrontend {
             Write("X-Parish-Session","parish_session",null);
             Write("X-Parish-Step","parish_step",TimeSpan.FromMinutes(5));
             Write("X-Parish-Visitor","parish_visitor",null);
+            Write("X-Parish-Visitor-Step","parish_visitor_step",TimeSpan.FromMinutes(5));
             void Write(string header,string cookie,TimeSpan? maxAge){
                 if(!reply.Headers.TryGetValues(header,out var values)) return;
                 var value=values.SingleOrDefault()??"";
@@ -242,11 +256,12 @@ namespace ParishFrontend {
         public bool Documents=>documents;
         public bool Submitted=>submitted;
         public JsonElement Account,Data;
+        public string SignInStage="";
         public string? Error;
         public string V(string key)=>values?[key].ToString()??"";
     }
     public record ViewSpec(string Name,long Id=0,bool Edit=false){
-        static readonly string[] Valid=["dashboard","parishioners","records","requests","appointments","reports","users","audit","backups"];
+        static readonly string[] Valid=["dashboard","parishioners","records","requests","appointments","reports","users","user-verification","audit","backups"];
         public static ViewSpec FromQuery(IQueryCollection query)=> Parse(query["p"],query["id"],query["edit"]);
         public static ViewSpec FromForm(IFormCollection form)=> Parse(form["page"],form["id"],form["edit"]);
         static ViewSpec Parse(string? name,string? id,string? edit)=>new(Valid.Contains(name)?name!:"dashboard",long.TryParse(id,out var value)&&value>0?value:0,edit=="1");
@@ -256,7 +271,7 @@ namespace ParishFrontend {
         public ViewSpec Spec=>spec;
         public string Csrf=>csrf;
         public bool Hosted=>hosted;
-        public JsonElement User,Data,Detail,Options;
+        public JsonElement User,Data,Detail,Options,IssuedSetupCode;
         public string SignInStage = "";
         public string? Error;
         public string Q(string key)=>query[key].ToString();
