@@ -36,7 +36,9 @@ The hosted sign-in accounts are `admin@parish.test` and `staff@parish.test`. Fin
 
 ## User portal
 
-The user first brings an original photo ID to the parish office. In **User Verification**, an administrator records the confirmed name and email and gives the user a one-time setup code. The code expires after 48 hours. The system records who verified the user and when. It stores no ID number or copy.
+From **Sign up**, submit a clear JPEG or PNG ID image (up to 2 MB) and the name and email for the account. Use a fictional ID image in this classroom demo. The private status page works in the same browser or with the saved tracking key. In **User Verification**, a parish administrator reviews the submitted image and approves or declines it. The status page asks applicants to allow one business day for manual review. Approval makes a one-time setup code available for 72 hours and shows its expiry in Philippine time.
+
+Only administrators can retrieve pending ID images. The application removes the image after a decision and clears expired submissions from the active store. ID submissions are excluded from parish backups. The hosted current checkpoint is encrypted. Use a different process and controls if the parish requires proof that a remote applicant is the person pictured on the uploaded ID.
 
 Open **Sign up** from the staff sign-in page and enter the verified email, setup code, and password. Existing users use their current password to complete the same ID verification process and keep their bookings and requests. On first sign-in, the user sets up a device passkey. Later sign-ins require the password and device passkey.
 

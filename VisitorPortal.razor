@@ -5,6 +5,9 @@
     var enrolling=State.SignInStage=="register";
     var signin=State.Documents?"/parishioner?section=documents":"/parishioner";
     var signup=State.Documents?"/parishioner?mode=signup&section=documents":"/parishioner?mode=signup";
+    var upload=State.Documents?"/parishioner?mode=verify&section=documents":"/parishioner?mode=verify";
+    var statusPage=State.Documents?"/parishioner?mode=verification-status&section=documents":"/parishioner?mode=verification-status";
+    var status=State.IdReview.S("status");
 }
 <!DOCTYPE html>
 <html lang="en">
@@ -20,7 +23,7 @@
   <main class="auth">
     <section class="auth-identity"><span class="mark" aria-hidden="true">✝</span><p>Alaminos City, Pangasinan</p><h1>St. Joseph Cathedral Parish</h1></section>
     <section class="auth-panel"><article class="stack">
-      <h2>@(enrolling?"Set up your device passkey":passkey?"Verify with your device":State.Signup?"Create a verified user account":"User sign in")</h2>
+      <h2>@(enrolling?"Set up your device passkey":passkey?"Verify with your device":State.Verification=="submit"?"Submit your ID for verification":State.Verification=="status"?"Verification status":State.Signup?"Create a verified user account":"User sign in")</h2>
       <p class="muted">@(passkey?"Follow your device’s Face ID, fingerprint, or screen-lock prompt. Biometric data stays on your device.":"Book a parish appointment or request a document.")</p>
       @if(State.Error is not null){<p class="error" role="alert">@State.Error</p>}
       @if(State.Created && !State.Signup && !passkey){<p class="notice" role="status">Account setup complete. Sign in to set up your device passkey.</p>}
@@ -34,9 +37,59 @@
           @if(State.Documents){<input type="hidden" name="section" value="documents" />}
           <button name="operation" value="cancel-sign-in" class="btn alt">Cancel sign-in</button>
         </form>
+      }else if(State.Verification=="submit"){
+        <aside class="notice"><strong>Confidential photo ID</strong><p>Upload one clear photo of your valid ID showing your name and photo. Only parish administrators can review the image. The system removes it after a decision or after seven days if it stays pending.</p></aside>
+        <form class="stack" method="post" action="/parishioner/action" enctype="multipart/form-data">
+          <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
+          <input type="hidden" name="operation" value="id-submit" />
+          @if(State.Documents){<input type="hidden" name="section" value="documents" />}
+          <label>Full name on ID<input name="name" autocomplete="name" maxlength="160" value="@State.V("name")" required /></label>
+          <label>Account email<input name="email" type="email" autocomplete="email" maxlength="160" value="@State.V("email")" required /></label>
+          <label>Photo ID <input name="photo" type="file" accept="image/jpeg,image/png" aria-describedby="id-file-format" required /></label>
+          <p class="hint" id="id-file-format">JPEG or PNG, up to 2 MB.</p>
+          <label class="row"><input class="check" type="checkbox" name="idConsent" value="true" required /> I agree to let the parish administrator review this image for account verification.</label>
+          <button class="btn">Submit ID</button>
+        </form>
+        <div class="footer-note row between"><a href="@statusPage">Check verification status</a><a href="@signup">Back to sign up</a></div>
+      }else if(State.Verification=="status"){
+        @if(status=="Pending"){
+          <p class="notice" role="status">Pending review. Allow one business day for review. Check this page again for your setup code after approval.</p>
+          <a class="btn" href="@statusPage">Check for updates</a>
+        }else if(status=="Approved"){
+          <section class="notice stack" aria-label="Approved verification">
+            <strong>ID approved</strong><p>Use this one-time setup code and the verified email <strong>@State.IdReview.S("email")</strong> to sign up.</p>
+            <p>The code is valid for 72 hours after approval and expires on <strong>@When(DateTimeOffset.FromUnixTimeMilliseconds(State.IdReview.Int("expires")).ToString("O")) Philippine time</strong>.</p>
+            <p><code class="setup-code">@State.IdReview.S("code")</code></p>
+          </section>
+          <a class="btn" href="@signup">Continue to sign up</a>
+        }else if(status=="Declined" || status=="Expired"){
+          <p class="notice" role="status">@(status=="Declined"?"The parish administrator could not approve this submission. Check that the photo ID is clear and the name matches, then submit again.":"This setup code has expired. Submit your ID again to request a new code.")</p>
+          <a class="btn" href="@upload">Submit a new ID</a>
+        }else if(status=="Completed"){
+          <p class="notice" role="status">Account setup is complete.</p><a class="btn" href="@signin">Sign in</a>
+        }
+        @if(status is "Pending" or "Approved"){
+          <details>
+            <summary>View your private tracking key</summary>
+            <p class="hint">Save this key privately if you want to check your status on another browser.</p>
+            <p><code class="setup-code">@State.Receipt</code></p>
+          </details>
+        }
+        @if(status=="" || status=="Declined"){
+          <form class="stack" method="post" action="/parishioner/action">
+            <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
+            <input type="hidden" name="operation" value="id-status" />
+            @if(State.Documents){<input type="hidden" name="section" value="documents" />}
+            <label>Private tracking key<input name="receipt" maxlength="64" autocomplete="off" spellcheck="false" required /></label>
+            <button class="btn">Check status</button>
+          </form>
+        }
+        <div class="footer-note row between"><a href="@signup">Back to sign up</a><a href="@upload">Submit an ID</a></div>
       }else{
       @if(State.Signup){
-        <aside class="notice"><strong>ID verification first</strong><p>Show your valid photo ID in person at the parish office. After the admin checks it, use the setup code they give you below. Existing users enter their current password.</p></aside>
+        <aside class="notice stack"><strong>ID verification first</strong><p>Submit a photo of your valid ID online. Once approved, your verification status page will show your one-time setup code. Existing users enter their current password below.</p>
+          <div class="row"><a class="btn" href="@upload">Submit your ID</a><a class="btn alt" href="@statusPage">Check verification status</a></div>
+        </aside>
       }
       <form class="stack" method="post" action="/parishioner/action">
         <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />

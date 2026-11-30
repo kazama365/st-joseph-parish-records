@@ -4,6 +4,8 @@ import com.sun.net.httpserver.*;
 import org.bouncycastle.crypto.generators.SCrypt;
 import javax.crypto.Cipher;
 import javax.crypto.spec.*;
+import javax.imageio.ImageIO;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -23,6 +25,8 @@ public final class Parish {
     static final List<String> STATES = List.of("Pending","Processing","Ready","Released");
     static final String ADMIN = "Administrator", STAFF = "Parish Staff";
     static final int FILE_LIMIT = 2 * 1024 * 1024, TOTAL_LIMIT = 20 * 1024 * 1024;
+    static final long ID_REVIEW_WINDOW = Duration.ofDays(7).toMillis();
+    static final long ID_SETUP_WINDOW = Duration.ofDays(3).toMillis();
     static final String[] DOMAIN = {"parishioners","records","requests","certificates","request_verifications","record_files","priest_slots","appointments","visitor_appointments","visitor_requests"};
     final Path folder, database, backup;
     final Connection db;
@@ -54,6 +58,7 @@ public final class Parish {
         if(hosted!=null) hosted.load(database,backup);
         db=DriverManager.getConnection("jdbc:sqlite:"+database);
         exec("PRAGMA journal_mode=WAL");
+        exec("PRAGMA secure_delete=ON");
         exec("PRAGMA busy_timeout=3000");
         String schema = Files.readString(Path.of(env("PARISH_SCHEMA","schema.sql"))).replace("\uFEFF","");
         for(String statement:schema.split(";")) if(!statement.isBlank()) exec(statement);
@@ -468,19 +473,20 @@ public final class Parish {
         }
         if(path.equals("/user-verification")){
             admin(user);
-            if(method.equals("GET")) return rows("SELECT v.email,v.name,v.reviewed_at,v.expires,v.claimed_at,u.name AS reviewer FROM visitor_id_checks v JOIN users u ON u.id=v.reviewer ORDER BY v.reviewed_at DESC LIMIT 100");
-            if(method.equals("POST")) return atomic(()->{
-                if(!yes(body,"idChecked")) throw fail(400,"Confirm that you checked the user’s original photo ID.");
-                String mail=email(body), name=text(body,"name","Full name",true,160);
-                if(row("SELECT 1 FROM visitor_id_checks WHERE email=? AND claimed_at IS NOT NULL",mail)!=null)
-                    throw fail(409,"This user already completed account setup.");
-                String code=hex(random(12)).toUpperCase(Locale.ROOT), reviewed=now();
-                long expires=System.currentTimeMillis()+Duration.ofHours(48).toMillis();
-                run("INSERT INTO visitor_id_checks(email,name,reviewer,reviewed_at,code_hash,expires) VALUES(?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET name=excluded.name,reviewer=excluded.reviewer,reviewed_at=excluded.reviewed_at,code_hash=excluded.code_hash,expires=excluded.expires",
-                    mail,name,user.id,reviewed,hex(sha(code)),expires);
-                audit(user,"Verified user ID and issued setup code",mail,0);
-                return object("code",code,"email",mail);
-            });
+            if(method.equals("GET")) return rows(
+                "SELECT id,name,email,status,created,reviewed_at FROM visitor_id_submissions WHERE created>? ORDER BY (status='Pending') DESC,created DESC LIMIT 100",
+                System.currentTimeMillis()-ID_REVIEW_WINDOW);
+        }
+        if(section.equals("user-verification") && id>0){
+            admin(user);
+            if(method.equals("GET") && action.equals("photo")){
+                var file=require(row("SELECT photo,mime FROM visitor_id_submissions WHERE id=? AND status='Pending' AND created>?",id,System.currentTimeMillis()-ID_REVIEW_WINDOW),
+                    "This ID image is no longer available.");
+                audit(user,"Viewed submitted ID image","ID review #"+id,id);
+                String mime=str(file,"mime");
+                return new FileBytes((byte[])file.get("photo"),mime,mime.equals("image/png")?"submitted-id.png":"submitted-id.jpg",true);
+            }
+            if(method.equals("POST") && action.isEmpty()) return reviewVisitorId(user,id,body);
         }
         if(section.equals("appointments")) return appointments(method,id,action,body,user);
         if(path.equals("/audit") && method.equals("GET")){
@@ -616,8 +622,86 @@ public final class Parish {
         run("INSERT INTO visitor_session_passkeys VALUES(?)",digest);
         return new VisitorReply(token,"");
     }
+    static String idSetupCode(String receipt) throws Exception {
+        return hex(sha("parish-id-setup:"+receipt)).substring(0,24).toUpperCase(Locale.ROOT);
+    }
+    Object submitVisitorId(Map<String,Object> body) throws Exception {
+        if(!yes(body,"idConsent")) throw fail(400,"Confirm the confidential ID notice before submitting.");
+        String mail=email(body), name=text(body,"name","Full name on ID",true,160);
+        byte[] photo;
+        try{photo=Base64.getDecoder().decode(str(body,"content"));}
+        catch(IllegalArgumentException e){throw fail(400,"Choose a valid JPEG or PNG image.");}
+        if(photo.length==0 || photo.length>FILE_LIMIT) throw fail(413,"Choose a JPEG or PNG image up to 2 MB.");
+        String mime=prefix(photo,"89504e470d0a1a0a")?"image/png":prefix(photo,"ffd8ff")?"image/jpeg":"";
+        if(mime.isEmpty()) throw fail(400,"Choose a valid JPEG or PNG image.");
+        try(var input=new MemoryCacheImageInputStream(new ByteArrayInputStream(photo))){
+            var readers=ImageIO.getImageReaders(input);
+            if(!readers.hasNext()) throw fail(400,"Choose a readable JPEG or PNG image.");
+            var reader=readers.next();
+            try{
+                reader.setInput(input,true,true);
+                if((long)reader.getWidth(0)*reader.getHeight(0)>20_000_000L)
+                    throw fail(400,"Choose a photo under 20 megapixels.");
+                reader.read(0);
+            }finally{reader.dispose();}
+        }catch(IOException e){throw fail(400,"Choose a readable JPEG or PNG image.");}
+        return atomic(()->{
+            long now=System.currentTimeMillis();
+            if(num(row("SELECT COUNT(*) n FROM visitor_id_submissions WHERE email=? AND status='Pending' AND created>?",mail,now-ID_REVIEW_WINDOW).get("n"))>=3)
+                throw fail(409,"There are already pending submissions for this email. Check your existing request.");
+            if(count("SELECT COALESCE(SUM(length(photo)),0) n FROM visitor_id_submissions")+photo.length>TOTAL_LIMIT
+                || count("SELECT COUNT(*) n FROM visitor_id_submissions WHERE status='Pending'")>=100)
+                throw fail(503,"The ID review queue is full. Try again later.");
+            String receipt=hex(random(32));
+            insert("INSERT INTO visitor_id_submissions(email,name,receipt_hash,setup_hash,created,mime,photo) VALUES(?,?,?,?,?,?,?)",
+                mail,name,hex(sha(receipt)),hex(sha(idSetupCode(receipt))),now,mime,photo);
+            return object("receipt",receipt);
+        });
+    }
+    Object reviewVisitorId(User user,long id,Map<String,Object> body) throws Exception {
+        String decision=str(body,"decision");
+        if(!Set.of("approve","decline").contains(decision)) throw fail(400,"Choose a review decision.");
+        if(decision.equals("approve") && !yes(body,"idChecked")) throw fail(400,"Confirm that you reviewed the uploaded photo ID.");
+        return atomic(()->{
+            long now=System.currentTimeMillis();
+            var submission=require(row("SELECT email,name,setup_hash FROM visitor_id_submissions WHERE id=? AND status='Pending' AND created>?",id,now-ID_REVIEW_WINDOW),
+                "This request has already been reviewed or has expired.");
+            String mail=str(submission,"email"), reviewed=Parish.now();
+            if(decision.equals("approve")){
+                if(row("SELECT 1 FROM visitor_id_checks WHERE email=? AND (claimed_at IS NOT NULL OR expires>?)",mail,now)!=null)
+                    throw fail(409,"This email already has a verified account or an active setup code.");
+                long expires=now+ID_SETUP_WINDOW;
+                run("INSERT INTO visitor_id_checks(email,name,reviewer,reviewed_at,code_hash,expires) VALUES(?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET name=excluded.name,reviewer=excluded.reviewer,reviewed_at=excluded.reviewed_at,code_hash=excluded.code_hash,expires=excluded.expires",
+                    mail,str(submission,"name"),user.id,reviewed,str(submission,"setup_hash"),expires);
+                run("UPDATE visitor_id_submissions SET status='Approved',reviewed_at=?,expires=?,mime=NULL,photo=NULL WHERE id=?",reviewed,expires,id);
+                audit(user,"Approved online ID review","ID review #"+id,id);
+            }else{
+                run("UPDATE visitor_id_submissions SET status='Declined',reviewed_at=?,mime=NULL,photo=NULL WHERE id=?",reviewed,id);
+                audit(user,"Declined online ID review","ID review #"+id,id);
+            }
+            return object("id",id);
+        });
+    }
+    Object visitorIdStatus(Map<String,Object> body) throws Exception {
+        String receipt=str(body,"receipt").strip().toLowerCase(Locale.ROOT);
+        if(!receipt.matches("[a-f0-9]{64}")) throw fail(404,"The private tracking key is invalid or has expired.");
+        long now=System.currentTimeMillis();
+        var submission=require(row("""
+            SELECT s.status,s.expires,s.email,v.claimed_at,
+              (v.code_hash=s.setup_hash) AS active_code
+            FROM visitor_id_submissions s LEFT JOIN visitor_id_checks v ON v.email=s.email
+            WHERE s.receipt_hash=? AND (s.created>? OR s.expires>?)""",hex(sha(receipt)),now-ID_REVIEW_WINDOW,now),
+            "The private tracking key is invalid or has expired.");
+        String status=str(submission,"status");
+        if(!status.equals("Approved")) return object("status",status);
+        if(submission.get("claimed_at")!=null) return object("status","Completed");
+        if(num(submission.get("expires"))<=now || num(submission.get("active_code"))!=1) return object("status","Expired");
+        return object("status","Approved","code",idSetupCode(receipt),"email",str(submission,"email"),"expires",submission.get("expires"));
+    }
     Object visitorRoute(String method,String path,Map<String,Object> body,String token,String ticket) throws Exception {
         if(path.startsWith("/visitor/passkey/")) return visitorPasskeys.route(method,path.substring("/visitor".length()),body,ticket);
+        if(method.equals("POST") && path.equals("/visitor/id-submit")) return submitVisitorId(body);
+        if(method.equals("POST") && path.equals("/visitor/id-status")) return visitorIdStatus(body);
         long now=System.currentTimeMillis();
         String digest=token!=null && token.matches("[a-f0-9]{64}")?hex(sha(token)):null;
         var visitor=digest==null?null:row("SELECT v.id,v.name FROM visitor_accounts v JOIN visitor_sessions s ON s.visitor=v.id JOIN visitor_session_passkeys p ON p.token=s.token WHERE s.token=? AND s.seen>?",digest,now-1800000);
@@ -696,6 +780,14 @@ public final class Parish {
         var staging=target.resolveSibling(target.getFileName()+".tmp");
         Files.deleteIfExists(staging);
         try(var stmt=statement("VACUUM INTO ?",staging.toString())){stmt.execute();}
+        if(target.equals(backup)){
+            try(var copy=DriverManager.getConnection("jdbc:sqlite:"+staging);var stmt=copy.createStatement()){
+                stmt.execute("PRAGMA journal_mode=DELETE");
+                stmt.execute("PRAGMA secure_delete=ON");
+                stmt.executeUpdate("DELETE FROM visitor_id_submissions");
+                stmt.execute("VACUUM");
+            }
+        }
         Files.move(staging,target,StandardCopyOption.REPLACE_EXISTING);
     }
     void save(boolean saveBackup) throws Exception {
@@ -779,9 +871,10 @@ public final class Parish {
                     User user=path.startsWith("/visitor/")?null:session(token);
                     Map<String,Object> body=Map.of();
                     if(!method.equals("GET")){
-                        boolean upload=method.equals("POST") && path.matches("/records/[0-9]+/files");
-                        if(upload && (user==null || user.mustReset==1)) throw fail(401,"Sign in to upload a document.");
-                        int limit=upload?((FILE_LIMIT+2)/3)*4+2048:24000;
+                        boolean staffUpload=method.equals("POST") && path.matches("/records/[0-9]+/files");
+                        if(staffUpload && (user==null || user.mustReset==1)) throw fail(401,"Sign in to upload a document.");
+                        boolean upload=staffUpload || method.equals("POST") && path.equals("/visitor/id-submit");
+                        int limit=upload?((FILE_LIMIT+2)/3)*4+8192:24000;
                         byte[] bytes=exchange.getRequestBody().readNBytes(limit+1);
                         if(bytes.length>limit) throw fail(413,"This submission is too large.");
                         if(bytes.length>0) try{body=JSON.readValue(bytes,new TypeReference<Map<String,Object>>(){});}
@@ -831,6 +924,15 @@ public final class Parish {
         var server=HttpServer.create(new InetSocketAddress("127.0.0.1",Integer.parseInt(env("PARISH_API_PORT","4311"))),0);
         server.createContext("/api",app::handle);server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());server.start();
         var scheduler=Executors.newSingleThreadScheduledExecutor();
+        scheduler.scheduleWithFixedDelay(()->{
+            synchronized(app){
+                try{
+                    long now=System.currentTimeMillis();
+                    if(app.run("DELETE FROM visitor_id_submissions WHERE created<=? AND (expires IS NULL OR expires<=?)",now-ID_REVIEW_WINDOW,now)>0)
+                        app.save(false);
+                }catch(Exception e){System.err.println("ID review cleanup failed: "+e.getClass().getSimpleName());}
+            }
+        },1,15,TimeUnit.MINUTES);
         scheduler.scheduleWithFixedDelay(()->{
             synchronized(app){
                 try{app.snapshot(app.backup);app.save(true);}catch(Exception e){System.err.println("Scheduled backup failed: "+e.getClass().getSimpleName());}

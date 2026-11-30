@@ -358,27 +358,31 @@
               }
               break;
             case "user-verification" when State.IsAdmin:
-              <header class="page-head"><h1>User Verification</h1><p class="muted">Check an original photo ID in person before issuing a one-time account setup code.</p></header>
-              @if(State.IssuedSetupCode.S("code")!=""){
-                <section class="card stack banner-error" aria-label="One-time setup code">
-                  <h2>One-time setup code</h2><p>Give this code directly to the verified person. It expires after 48 hours and is shown here once.</p>
-                  <p><strong>@State.IssuedSetupCode.S("email")</strong></p><p><code class="setup-code">@State.IssuedSetupCode.S("code")</code></p>
-                </section>
-              }
+              <header class="page-head"><h1>User Verification</h1><p class="muted">Review photo IDs submitted through the user portal. Approval makes a one-time setup code available on the applicant’s private status page.</p></header>
               <section class="card stack">
-                <form class="stack" method="post" action="/action">
-                  <FormFields State="State" Operation="user-id-verify"/><h2>Verify a user</h2>
-                  <div class="fields"><label>Full name on ID<input name="name" value="@State.V("name")" maxlength="160" required /></label>
-                    <label>Account email<input name="email" type="email" value="@State.V("email")" maxlength="160" required /></label></div>
-                  <label class="row"><input class="check" type="checkbox" name="idChecked" value="true" required /> I checked the original photo ID and confirmed it belongs to this person.</label>
-                  <div><button class="btn">Issue setup code</button></div>
-                </form>
-                <h2>Recent ID checks</h2>
-                @if(!State.Data.Items().Any()){<p class="hint">No ID checks recorded yet.</p>}
-                else{<div class="table-scroll" tabindex="0"><table><thead><tr><th>Full name</th><th>Email</th><th>Verified by</th><th>Verified at</th><th>Setup</th></tr></thead><tbody>
+                <aside class="notice"><strong>Confidential ID images</strong><p>Use these photos for account verification only. Review the name, photo, legibility, and apparent validity. The image is removed once you approve or decline the request.</p></aside>
+                <h2>Verification requests</h2>
+                @if(!State.Data.Items().Any()){<p class="hint">No ID submissions yet.</p>}
+                else{<div class="table-scroll" tabindex="0"><table><thead><tr><th>Full name</th><th>Email</th><th>Submitted</th><th>Status</th><th>Review</th></tr></thead><tbody>
                 @foreach(var item in State.Data.Items()){
-                  <tr><td>@item.S("name")</td><td>@item.S("email")</td><td>@item.S("reviewer")</td><td>@When(item.S("reviewed_at"))</td>
-                  <td>@(item.S("claimed_at")!=""?"Completed":item.Int("expires")<DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()?"Code expired":"Code issued")</td></tr>
+                  var reviewId=item.Int("id");
+                  <tr><td>@item.S("name")</td><td>@item.S("email")</td><td>@When(DateTimeOffset.FromUnixTimeMilliseconds(item.Int("created")).ToString("O"))</td>
+                  <td>@item.S("status")</td><td>
+                    @if(item.S("status")=="Pending"){
+                      <div class="stack">
+                        <a href="@($"/documents/verification/{reviewId}")" target="_blank" rel="noopener">View submitted ID (new tab)</a>
+                        <form class="stack" method="post" action="/action">
+                          <FormFields State="State" Operation="user-id-verify" Id="reviewId"/>
+                          <label class="row"><input class="check" type="checkbox" name="idChecked" value="true" required /> I reviewed the uploaded photo ID.</label>
+                          <button name="decision" value="approve" class="btn">Approve and send code</button>
+                        </form>
+                        <form method="post" action="/action">
+                          <FormFields State="State" Operation="user-id-verify" Id="reviewId"/>
+                          <button name="decision" value="decline" class="btn alt">Decline</button>
+                        </form>
+                      </div>
+                    }else{<span>@When(item.S("reviewed_at"))</span>}
+                  </td></tr>
                 }
                 </tbody></table></div>}
               </section>
