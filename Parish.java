@@ -289,6 +289,8 @@ public final class Parish {
             });
         }
         if(user.mustReset==1) throw fail(403,"Change your temporary password to continue.");
+        if(path.equals("/notifications") || path.equals("/notifications/count"))
+            return notifications(method,path,body,"office",user.id,ADMIN.equals(user.role)?1:0,-1);
         if(path.equals("/dashboard") && method.equals("GET"))
             return object("parishioners",count("SELECT count(*) n FROM parishioners"),"records",count("SELECT count(*) n FROM records"),
                 "pending",count("SELECT count(*) n FROM requests WHERE status='Pending'"),"ready",count("SELECT count(*) n FROM requests WHERE status='Ready'"),
@@ -415,6 +417,10 @@ public final class Parish {
                 if(chosen!=linked) run("DELETE FROM request_verifications WHERE request=?",id);
                 run("UPDATE requests SET status=?,record=?,notes=?,released=? WHERE id=?",next,chosen==0?null:chosen,text(body,"notes","Notes",false,600),released,id);
                 audit(user,next.equals(current)?"Updated request":"Changed status to "+next,ref,id);
+                if(!next.equals(current)){
+                    var owner=row("SELECT visitor FROM visitor_requests WHERE request=?",id);
+                    if(owner!=null) notifyAccount(num(owner.get("visitor")),false,"documents","Document request "+ref+" is "+(next.equals("Ready")?"ready for pickup":next.toLowerCase(Locale.ROOT))+".");
+                }
                 return object("id",id,"status",next);
             });
         }
@@ -607,12 +613,41 @@ public final class Parish {
             if(run("UPDATE "+table+" SET cancelled=? WHERE id=? AND slot=? AND cancelled IS NULL",now(),booking,id)==0)
                 throw fail(409,"This booking is no longer active.");
             audit(user,"Cancelled appointment","Appointment slot #"+id,id);
+            if(table.equals("visitor_appointments")){
+                long owner=num(row("SELECT visitor FROM visitor_appointments WHERE id=?",booking).get("visitor"));
+                notifyAccount(owner,false,"appointments","The parish office cancelled your appointment for "+appointmentTime(slot)+".");
+            }
             return object("id",id);
         });
         throw fail(404,"Appointment action not found.");
     }
     boolean slotBooked(long id) throws SQLException {
         return row("SELECT 1 FROM appointments WHERE slot=? AND cancelled IS NULL UNION ALL SELECT 1 FROM visitor_appointments WHERE slot=? AND cancelled IS NULL LIMIT 1",id,id)!=null;
+    }
+    String appointmentTime(Map<String,Object> slot){
+        return LocalDateTime.parse(str(slot,"starts")).format(java.time.format.DateTimeFormatter.ofPattern("MMM d, uuuu 'at' h:mm a",Locale.ENGLISH))+" (PH time)";
+    }
+    void notifyAccount(Long visitor,boolean adminOnly,String category,String message) throws SQLException {
+        run("INSERT INTO notifications(visitor,admin_only,category,message,created_at) VALUES(?,?,?,?,?)",visitor,adminOnly?1:0,category,message,now());
+    }
+    Object notifications(String method,String path,Map<String,Object> body,String accountKind,long accountId,int officeAccess,long visitorId) throws Exception {
+        final String audience="((visitor IS NULL AND admin_only<=?) OR visitor=?)";
+        var cursor=row("SELECT seen_through FROM notification_reads WHERE account_kind=? AND account_id=?",accountKind,accountId);
+        long seen=cursor==null?0:num(cursor.get("seen_through"));
+        if(method.equals("GET")){
+            long unread=num(row("SELECT COUNT(*) n FROM notifications WHERE "+audience+" AND id>?",officeAccess,visitorId,seen).get("n"));
+            if(path.endsWith("/count")) return object("unread",unread);
+            var items=rows("SELECT id,category,message,created_at,(id>?) AS unread FROM notifications WHERE "+audience+" ORDER BY id DESC LIMIT 50",seen,officeAccess,visitorId);
+            return object("unread",unread,"items",items,"through",items.isEmpty()?0:items.getFirst().get("id"));
+        }
+        if(method.equals("POST") && !path.endsWith("/count")) return atomic(()->{
+            long latest=num(row("SELECT COALESCE(MAX(id),0) n FROM notifications WHERE "+audience+" AND id<=?",officeAccess,visitorId,num(body.get("through"))).get("n"));
+            if(latest>seen) run("""
+                INSERT INTO notification_reads(account_kind,account_id,seen_through) VALUES(?,?,?)
+                ON CONFLICT(account_kind,account_id) DO UPDATE SET seen_through=MAX(seen_through,excluded.seen_through)""",accountKind,accountId,latest);
+            return object("ok",true);
+        });
+        throw fail(404,"Notification action not found.");
     }
     VisitorReply openVerifiedVisitorSession(long visitor) throws Exception {
         String token=hex(random(32)), digest=hex(sha(token));
@@ -655,6 +690,7 @@ public final class Parish {
             String receipt=hex(random(32));
             insert("INSERT INTO visitor_id_submissions(email,name,receipt_hash,setup_hash,created,mime,photo) VALUES(?,?,?,?,?,?,?)",
                 mail,name,hex(sha(receipt)),hex(sha(idSetupCode(receipt))),now,mime,photo);
+            notifyAccount(null,true,"verification","A user submitted an ID for review.");
             return object("receipt",receipt);
         });
     }
@@ -739,11 +775,16 @@ public final class Parish {
         if(visitor==null) throw fail(401,"Sign in as a parishioner to continue.");
         run("UPDATE visitor_sessions SET seen=? WHERE token=? AND seen<?",now,digest,now-60000);
         long visitorId=num(visitor.get("id"));
+        if(path.equals("/visitor/notifications") || path.equals("/visitor/notifications/count"))
+            return notifications(method,path,body,"visitor",visitorId,-1,visitorId);
         if(method.equals("GET") && path.equals("/visitor/requests"))
             return rows("SELECT r.ref,r.subject,r.type,r.received,r.status FROM visitor_requests v JOIN requests r ON r.id=v.request WHERE v.visitor=? ORDER BY r.id DESC",visitorId);
         if(method.equals("POST") && path.equals("/visitor/requests")) return atomic(()->{
             var request=receiveRequest(body,str(visitor,"name"),"","User portal");
             run("INSERT INTO visitor_requests(request,visitor) VALUES(?,?)",request.get("id"),visitorId);
+            String ref=str(request,"ref");
+            notifyAccount(visitorId,false,"documents","Document request "+ref+" was submitted.");
+            notifyAccount(null,false,"documents","New document request "+ref+".");
             return object("ref",request.get("ref"));
         });
         if(method.equals("GET") && path.equals("/visitor/appointments")){
@@ -758,12 +799,16 @@ public final class Parish {
             if(slotBooked(slot)) throw fail(409,"That slot is already booked. Choose another available time.");
             long booking=insert("INSERT INTO visitor_appointments(slot,visitor,purpose,booked_at) VALUES(?,?,?,?)",slot,visitorId,
                 text(body,"purpose","Appointment purpose",true,240),Parish.now());
+            notifyAccount(visitorId,false,"appointments","Your appointment for "+appointmentTime(schedule)+" is booked.");
+            notifyAccount(null,false,"appointments","A user booked an appointment for "+appointmentTime(schedule)+".");
             return object("id",booking);
         });
         if(method.equals("POST") && path.equals("/visitor/cancel")) return atomic(()->{
             long booking=num(body.get("booking"));
             var appointment=require(row("SELECT s.starts FROM visitor_appointments a JOIN priest_slots s ON s.id=a.slot WHERE a.id=? AND a.visitor=? AND a.cancelled IS NULL",booking,visitorId),"Active booking not found.");
             if(!LocalDateTime.parse(str(appointment,"starts")).isAfter(LocalDateTime.now(MANILA))) throw fail(409,"This appointment has already started.");
+            notifyAccount(visitorId,false,"appointments","You cancelled your appointment for "+appointmentTime(appointment)+".");
+            notifyAccount(null,false,"appointments","A user cancelled an appointment for "+appointmentTime(appointment)+".");
             run("UPDATE visitor_appointments SET cancelled=? WHERE id=? AND visitor=?",Parish.now(),booking,visitorId);
             return object("id",booking);
         });

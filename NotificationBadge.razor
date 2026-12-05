@@ -1,0 +1,10 @@
+@using static ParishFrontend.ViewHelpers
+@{
+    var unread=Alerts.Int("unread");
+}
+<span class="notification-count" data-notifications="@Scope" aria-label="@($"{unread} unread")" hidden="@(unread==0)">@unread</span>
+
+@code {
+    [Parameter] public JsonElement Alerts { get; set; }
+    [Parameter, EditorRequired] public string Scope { get; set; } = "";
+}

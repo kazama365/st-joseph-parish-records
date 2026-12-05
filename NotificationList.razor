@@ -1,0 +1,41 @@
+@using static ParishFrontend.ViewHelpers
+<section class="card stack" aria-label="Recent notifications">
+    @if(!Alerts.Child("items").Items().Any()){
+        <p class="hint">You have no notifications yet.</p>
+    }else{
+        <div class="row between">
+            <h2>Recent activity</h2>
+            @if(Alerts.Int("unread")>0){
+                <form method="post" action="@(Visitor?"/parishioner/action":"/action")">
+                    <input type="hidden" name="__RequestVerificationToken" value="@Csrf" />
+                    <input type="hidden" name="through" value="@Alerts.Int("through")" />
+                    @if(Visitor){<input type="hidden" name="operation" value="notifications" />}
+                    else{
+                        <input type="hidden" name="op" value="notifications-read" />
+                        <input type="hidden" name="page" value="notifications" />
+                    }
+                    <button class="btn alt">Mark all as read</button>
+                </form>
+            }
+        </div>
+        @foreach(var item in Alerts.Child("items").Items()){
+            var (label, link)=Destination(item.S("category"));
+            <article class="slot-item stack">
+                <div class="row between"><h3>@label</h3>@if(item.Int("unread")==1){<span class="badge Pending">Unread</span>}</div>
+                <p>@item.S("message")</p>
+                <div class="row between"><time class="hint" datetime="@item.S("created_at")">@When(item.S("created_at"))</time><a href="@link">View @label.ToLowerInvariant()</a></div>
+            </article>
+        }
+    }
+</section>
+
+@code {
+    [Parameter] public JsonElement Alerts { get; set; }
+    [Parameter, EditorRequired] public string Csrf { get; set; } = "";
+    [Parameter] public bool Visitor { get; set; }
+    (string Label,string Link) Destination(string category) => category switch {
+        "documents" => ("Document requests",Visitor?"/parishioner?section=documents":"/?p=requests"),
+        "verification" => ("User verification","/?p=user-verification"),
+        _ => ("Appointments",Visitor?"/parishioner":"/?p=appointments")
+    };
+}

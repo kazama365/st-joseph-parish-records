@@ -43,3 +43,7 @@ Only administrators can retrieve pending ID images. The application removes the 
 Open **Sign up** from the staff sign-in page and enter the verified email, setup code, and password. Existing users use their current password to complete the same ID verification process and keep their bookings and requests. On first sign-in, the user sets up a device passkey. Later sign-ins require the password and device passkey.
 
 Users can choose a published appointment slot, see or cancel their own bookings, and submit and track their own certificate requests under **Document Requests**. Staff verify a requester’s identity and authorization before releasing a document.
+
+On a supported phone, select **Scan ID with phone camera** to open the rear camera and prepare a JPEG for review. Applicants can also choose a saved image. The server accepts JPEG or PNG up to 2 MB. The camera captures an image for the existing manual review.
+
+**Notifications** in the user portal show booking confirmations and cancellations, document submissions, and changes to document status. The office feed shows requests, bookings, and cancellations from the user portal. New ID submissions appear only in the administrator’s feed. The unread count refreshes while the signed-in tab is visible. Use **Mark all as read** to clear your count.

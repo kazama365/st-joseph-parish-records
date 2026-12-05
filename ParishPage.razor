@@ -71,7 +71,7 @@
         <div class="brand"><span class="mark" aria-hidden="true">✝</span><div><strong>St. Joseph Cathedral Parish</strong><small>Alaminos City, Pangasinan</small></div></div>
         <nav aria-label="Parish office">
           @foreach(var tab in Pages.Where(tab=>!tab.Admin||State.IsAdmin)){
-            <a class="nav-item @(tab.Key==page?"active":"")" href="@Url(tab.Key)" aria-current="@(tab.Key==page?"page":null)"><span class="nav-icon" aria-hidden="true">@tab.Icon</span>@tab.Name</a>
+            <a class="nav-item @(tab.Key==page?"active":"")" href="@Url(tab.Key)" aria-current="@(tab.Key==page?"page":null)"><span class="nav-icon" aria-hidden="true">@tab.Icon</span>@tab.Name@if(tab.Key=="notifications"){<NotificationBadge Alerts="State.Alerts" Scope="office" />}</a>
           }
         </nav>
         <footer><strong>@State.User.S("name")</strong><form method="post" action="/action"><FormFields State="State" Operation="logout"/><button class="text-btn">Sign out</button></form></footer>
@@ -79,7 +79,7 @@
       <div class="workspace">
         <header class="topbar"><div class="row">
           <details class="mobile mobile-menu"><summary class="btn alt">Menu</summary><nav aria-label="Mobile parish office">
-            @foreach(var tab in Pages.Where(tab=>!tab.Admin||State.IsAdmin)){<a href="@Url(tab.Key)">@tab.Name</a>}
+            @foreach(var tab in Pages.Where(tab=>!tab.Admin||State.IsAdmin)){<a href="@Url(tab.Key)">@tab.Name@if(tab.Key=="notifications"){<NotificationBadge Alerts="State.Alerts" Scope="office" />}</a>}
             <form method="post" action="/action"><FormFields State="State" Operation="logout"/><button class="text-btn">Sign out</button></form>
           </nav></details>
           <strong>St. Joseph Cathedral Parish</strong>
@@ -87,6 +87,10 @@
         <main class="content">
           @if (State.Error is not null) { <p role="alert" class="card error banner-error">@State.Error</p> }
           @switch(page) {
+            case "notifications":
+              <header class="page-head"><h1>Notifications</h1><p class="muted">New appointments, document requests, and ID submissions that need review.</p></header>
+              <NotificationList Alerts="State.Alerts" Csrf="@State.Csrf" />
+              break;
             case "dashboard":
               <section class="hero">
                 <div><h1>Parish Office</h1><p class="muted">Find parish records and process certificate requests.</p></div>
@@ -419,7 +423,7 @@
     readonly string[] Statuses=["Pending","Processing","Ready","Released"];
     readonly (string Key,string Name,string Icon,bool Admin)[] Pages=[
         ("dashboard","Dashboard","⌂",false),("parishioners","Parishioners","♙",false),("records","Sacramental Records","▤",false),
-        ("requests","Certificate Requests","▣",false),("appointments","Appointments","◷",false),("reports","Reports","▥",false),
+        ("requests","Certificate Requests","▣",false),("appointments","Appointments","◷",false),("notifications","Notifications","♢",false),("reports","Reports","▥",false),
         ("users","Users","♧",true),("user-verification","User Verification","✓",true),("audit","Audit Log","≡",true),("backups","Backups","▱",true)];
     readonly (string Label,string Key,string Link)[] Metrics=[
         ("Total parishioners","parishioners","/?p=parishioners"),("Sacramental records","records","/?p=records"),

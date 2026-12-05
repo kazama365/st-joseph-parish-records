@@ -34,3 +34,6 @@ CREATE TABLE IF NOT EXISTS visitor_passkeys(credential TEXT PRIMARY KEY,user_id 
 CREATE INDEX IF NOT EXISTS visitor_passkeys_by_user ON visitor_passkeys(user_id);
 CREATE TABLE IF NOT EXISTS visitor_passkey_handles(user_id INTEGER PRIMARY KEY REFERENCES visitor_accounts(id),handle TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS staff_passkey_handles(user_id INTEGER PRIMARY KEY REFERENCES users(id),handle TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY AUTOINCREMENT,visitor INTEGER REFERENCES visitor_accounts(id),admin_only INTEGER NOT NULL DEFAULT 0,category TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS notifications_by_audience ON notifications(visitor,admin_only,id);
+CREATE TABLE IF NOT EXISTS notification_reads(account_kind TEXT NOT NULL,account_id INTEGER NOT NULL,seen_through INTEGER NOT NULL,PRIMARY KEY(account_kind,account_id));

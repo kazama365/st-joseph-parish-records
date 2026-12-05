@@ -39,14 +39,18 @@
         </form>
       }else if(State.Verification=="submit"){
         <aside class="notice"><strong>Confidential photo ID</strong><p>Upload one clear photo of your valid ID showing your name and photo. Only parish administrators can review the image. The system removes it after a decision or after seven days if it stays pending.</p></aside>
-        <form class="stack" method="post" action="/parishioner/action" enctype="multipart/form-data">
+        <form class="stack" method="post" action="/parishioner/action" enctype="multipart/form-data" data-id-photo-form>
           <input type="hidden" name="__RequestVerificationToken" value="@State.Csrf" />
           <input type="hidden" name="operation" value="id-submit" />
           @if(State.Documents){<input type="hidden" name="section" value="documents" />}
           <label>Full name on ID<input name="name" autocomplete="name" maxlength="160" value="@State.V("name")" required /></label>
           <label>Account email<input name="email" type="email" autocomplete="email" maxlength="160" value="@State.V("email")" required /></label>
-          <label>Photo ID <input name="photo" type="file" accept="image/jpeg,image/png" aria-describedby="id-file-format" required /></label>
-          <p class="hint" id="id-file-format">JPEG or PNG, up to 2 MB.</p>
+          <fieldset class="stack id-photo-options"><legend>Photo ID</legend>
+            <label>Scan ID with phone camera<input name="cameraPhoto" type="file" accept="image/*" capture="environment" aria-describedby="id-file-format" /></label>
+            <label>Or choose a saved photo<input name="photo" type="file" accept="image/jpeg,image/png" aria-describedby="id-file-format" /></label>
+            <p class="hint" id="id-file-format">Submit one clear image. JPEG or PNG, up to 2 MB.</p>
+            <p class="hint" data-id-photo-status role="status" hidden></p>
+          </fieldset>
           <label class="row"><input class="check" type="checkbox" name="idConsent" value="true" required /> I agree to let the parish administrator review this image for account verification.</label>
           <button class="btn">Submit ID</button>
         </form>
@@ -119,13 +123,16 @@
     </form>
   </header>
   <main class="content visitor-content">
-    <header class="page-head"><h1>@(State.Documents?"Document Requests":"Parish Appointments")</h1><p class="muted">Welcome, @State.Account.S("name").</p></header>
+    <header class="page-head"><h1>@(State.Notifications?"Notifications":State.Documents?"Document Requests":"Parish Appointments")</h1><p class="muted">Welcome, @State.Account.S("name").</p></header>
     <nav class="row visitor-nav" aria-label="User dashboard">
-      <a class="btn @(!State.Documents?"":"alt")" aria-current="@(!State.Documents?"page":null)" href="/parishioner">Appointments</a>
+      <a class="btn @(!State.Documents&&!State.Notifications?"":"alt")" aria-current="@(!State.Documents&&!State.Notifications?"page":null)" href="/parishioner">Appointments</a>
       <a class="btn @(State.Documents?"":"alt")" aria-current="@(State.Documents?"page":null)" href="/parishioner?section=documents">Document Requests</a>
+      <a class="btn @(State.Notifications?"":"alt")" aria-current="@(State.Notifications?"page":null)" href="/parishioner?section=notifications">Notifications <NotificationBadge Alerts="State.Alerts" Scope="visitor" /></a>
     </nav>
     @if(State.Error is not null){<p class="error card banner-error" role="alert">@State.Error</p>}
-    @if(State.Documents){
+    @if(State.Notifications){
+      <NotificationList Alerts="State.Alerts" Csrf="@State.Csrf" Visitor="true"/>
+    }else if(State.Documents){
       @if(State.Submitted){<p class="notice banner-error" role="status">Request submitted. Track its status under My requests.</p>}
       <div class="visitor-grid">
         <section class="card stack"><h2>Request a document</h2>
